@@ -1,0 +1,1122 @@
+package com.example.ui.navigation
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.localization.LocalFleearnStrings
+import com.example.core.localization.ProvideFleearnLocale
+import com.example.core.rtc.CallUiState
+import com.example.data.remote.P2pCallSignalInfo
+import com.example.data.remote.SfuCallSessionInfo
+import com.example.domain.model.UserNotificationItem
+import com.example.domain.model.UserRole
+import com.example.ui.admin.AdminConsoleScreen
+import com.example.ui.auth.*
+import com.example.ui.components.*
+import com.example.ui.publisher.PublisherPanelRoot
+import com.example.ui.theme.FleearnMagentaBright
+import com.example.ui.theme.FleearnTheme
+import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.user.*
+import com.example.ui.viewmodel.FleearnViewModel
+
+private enum class AuthRoute {
+    HELLO,
+    LOGIN,
+    SIGNUP_USER,
+    SIGNUP_PUBLISHER
+}
+
+private enum class JobServiceSubPage {
+    NONE,
+    RECHARGE,
+    DRIVE_OFFERS,
+    GAME_TOPUP
+}
+
+@Composable
+fun FleearnAppRoot(
+    viewModel: FleearnViewModel = viewModel()
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    var authRoute by remember { mutableStateOf(AuthRoute.HELLO) }
+    var showPublisherDeposit by remember { mutableStateOf(false) }
+    var showStaffDeposit by remember { mutableStateOf(false) }
+    var webPortalUrl by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var activePublisherChat by remember { mutableStateOf<Triple<String, String, String>?>(null) } // buyerUid, publisherUid, title
+    var showAddAccountLogin by remember { mutableStateOf(false) }
+    var addAccountStartUid by remember { mutableStateOf<String?>(null) }
+    var openNotificationsDialog by remember { mutableStateOf(false) }
+
+    val publisherNotificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.loadNotices()
+    }
+
+    LaunchedEffect(state.currentUser?.uid, showAddAccountLogin) {
+        if (showAddAccountLogin && state.currentUser?.uid != null && state.currentUser?.uid != addAccountStartUid) {
+            showAddAccountLogin = false
+        }
+    }
+
+    FleearnTheme(
+        darkTheme = state.preferences.isDarkTheme,
+        graphicsMode = state.preferences.customGraphicsMode
+    ) {
+        ProvideFleearnLocale(language = state.language, currency = state.currency) {
+            CompositionLocalProvider(LocalCompanyConfig provides state.companyConfig) {
+                val snackbarHostState = remember { SnackbarHostState() }
+                LaunchedEffect(state.statusBanner, state.errorBanner) {
+                    val msg = state.errorBanner ?: state.statusBanner
+                    if (!msg.isNullOrBlank()) {
+                        snackbarHostState.showSnackbar(msg)
+                        viewModel.clearBanners()
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        val currentUser = state.currentUser
+                        val pubChat = activePublisherChat
+                        when {
+                            showAddAccountLogin && currentUser != null -> {
+                                LoginScreen(
+                                    isLoading = state.isLoading,
+                                    errorBanner = state.errorBanner,
+                                    statusBanner = state.statusBanner,
+                                    serverConnection = state.serverConnection,
+                                    pendingTotpSetup = state.pendingTotpSetup,
+                                    maintenancePopupTitle = null,
+                                    onRetryServerCheck = viewModel::checkServerConnection,
+                                    onBootstrapSuperAdmin = viewModel::bootstrapSuperAdmin,
+                                    onBack = { showAddAccountLogin = false },
+                                    onLoginSubmit = viewModel::login,
+                                    onVerifyInitialTotp = viewModel::verifyInitialTotpAndLogin,
+                                    onDismissTotpSetup = viewModel::dismissPendingTotpSetup,
+                                    onDismissMaintenancePopup = viewModel::dismissMaintenancePopup,
+                                    onResetPin = viewModel::resetPin,
+                                    onGoToSignUp = {
+                                        showAddAccountLogin = false
+                                        viewModel.logout()
+                                        authRoute = AuthRoute.HELLO
+                                    }
+                                )
+                            }
+
+                            currentUser == null -> {
+                                showAddAccountLogin = false
+                                activePublisherChat = null
+                                when (authRoute) {
+                                    AuthRoute.HELLO -> HelloWelcomeScreen(
+                                        isDarkTheme = state.preferences.isDarkTheme,
+                                        serverConnection = state.serverConnection,
+                                        onRetryServerCheck = viewModel::checkServerConnection,
+                                        onSelectLanguage = viewModel::setLanguage,
+                                        onToggleTheme = { viewModel.setDarkTheme(!state.preferences.isDarkTheme) },
+                                        onOpenLogin = { authRoute = AuthRoute.LOGIN },
+                                        onSignUpAsUser = { authRoute = AuthRoute.SIGNUP_USER },
+                                        onSignUpAsPublisher = { authRoute = AuthRoute.SIGNUP_PUBLISHER }
+                                    )
+                                    AuthRoute.LOGIN -> LoginScreen(
+                                        isLoading = state.isLoading,
+                                        errorBanner = state.errorBanner,
+                                        statusBanner = state.statusBanner,
+                                        serverConnection = state.serverConnection,
+                                        pendingTotpSetup = state.pendingTotpSetup,
+                                        maintenancePopupTitle = null,
+                                        onRetryServerCheck = viewModel::checkServerConnection,
+                                        onBootstrapSuperAdmin = viewModel::bootstrapSuperAdmin,
+                                        onBack = { authRoute = AuthRoute.HELLO },
+                                        onLoginSubmit = viewModel::login,
+                                        onVerifyInitialTotp = viewModel::verifyInitialTotpAndLogin,
+                                        onDismissTotpSetup = viewModel::dismissPendingTotpSetup,
+                                        onDismissMaintenancePopup = viewModel::dismissMaintenancePopup,
+                                        onResetPin = viewModel::resetPin,
+                                        onGoToSignUp = { authRoute = AuthRoute.HELLO }
+                                    )
+                                    AuthRoute.SIGNUP_USER, AuthRoute.SIGNUP_PUBLISHER -> SignUpWizardScreen(
+                                        isPublisher = authRoute == AuthRoute.SIGNUP_PUBLISHER,
+                                        availableTeams = state.availableTeams,
+                                        isLoading = state.isLoading,
+                                        generatedUid = state.generatedUidResult,
+                                        errorBanner = state.errorBanner,
+                                        onLoadTeams = viewModel::loadPublicTeams,
+                                        onBack = {
+                                            viewModel.clearGeneratedUid()
+                                            authRoute = AuthRoute.HELLO
+                                        },
+                                        onSubmitUser = viewModel::registerUser,
+                                        onSubmitPublisher = viewModel::registerPublisher,
+                                        onProceedToLogin = {
+                                            viewModel.clearGeneratedUid()
+                                            authRoute = AuthRoute.LOGIN
+                                        },
+                                        onClearError = viewModel::clearBanners
+                                    )
+                                }
+                            }
+
+                            pubChat != null -> {
+                                PublisherResellChatScreen(
+                                    title = pubChat.third,
+                                    myUid = currentUser.uid,
+                                    messages = state.activePublisherChatMessages,
+                                    onBack = { activePublisherChat = null },
+                                    onRefresh = { viewModel.loadPublisherChat(pubChat.first, pubChat.second) },
+                                    onSendText = { text -> viewModel.sendPublisherChatText(pubChat.first, pubChat.second, "", text) },
+                                    onSendVoice = { file, sec -> viewModel.sendPublisherChatVoice(pubChat.first, pubChat.second, "", file, sec) },
+                                    onNotice = { msg -> viewModel.showMessage(msg) }
+                                )
+                            }
+
+                            currentUser.role == UserRole.MODERATOR ||
+                                currentUser.role == UserRole.ADMIN ||
+                                currentUser.role == UserRole.SUPER_ADMIN -> {
+                                if (showStaffDeposit) {
+                                    Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+                                        DepositScreen(
+                                            currentBalanceBdt = currentUser.balanceBdt,
+                                            isLoading = state.isLoading,
+                                            onBack = { showStaffDeposit = false },
+                                            onViewHistory = { showStaffDeposit = false },
+                                            onInitiateDeposit = { amt ->
+                                                showStaffDeposit = false
+                                                viewModel.initiateNagorikDeposit(amt)
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    AdminConsoleScreen(
+                                        actor = currentUser,
+                                        dashboard = state.adminDashboard,
+                                        activeTotpInspector = state.activeTotpInspector,
+                                        isLoading = state.isLoading,
+                                        errorBanner = state.errorBanner,
+                                        onRefresh = viewModel::loadAdminDashboard,
+                                        onReviewJob = viewModel::adminReviewJob,
+                                        onReviewAd = viewModel::adminReviewAd,
+                                        onReviewProduct = viewModel::adminReviewProduct,
+                                        onProcessRechargeOrTopUp = viewModel::adminProcessRechargeOrTopUp,
+                                        onReplyTicket = viewModel::adminReplyTicket,
+                                        onSuperAdminWithdrawReview = viewModel::superAdminReviewWithdrawal,
+                                        onSuperAdminAdjustBalance = viewModel::superAdminAdjustBalance,
+                                        onSuperAdminEditUid = viewModel::superAdminEditUid,
+                                        onSuperAdminAccountAction = viewModel::superAdminAccountAction,
+                                        onEditUserFull = viewModel::adminEditUserFull,
+                                        onCreateModerator = { name, mobile, email, pin, permissions, requireTotp, mfa ->
+                                            viewModel.superAdminCreateAdmin(
+                                                name = name,
+                                                mobile = mobile,
+                                                email = email,
+                                                pin = pin,
+                                                mfaCode = mfa,
+                                                role = "MODERATOR",
+                                                permissions = permissions,
+                                                requireTotp = requireTotp
+                                            )
+                                        },
+                                        onUpdateStaffPermissions = viewModel::updateStaffPermissions,
+                                        onSuperAdminRevokeAdmin = viewModel::superAdminRevokeAdmin,
+                                        onUpsertJob = viewModel::upsertMicroJob,
+                                        onDeleteJob = viewModel::deleteMicroJob,
+                                        onUpsertBanner = viewModel::upsertBanner,
+                                        onDeleteBanner = viewModel::deleteBanner,
+                                        onUpsertAd = viewModel::upsertAd,
+                                        onDeleteAd = viewModel::deleteAd,
+                                        onUpsertProduct = viewModel::upsertProduct,
+                                        onDeleteProduct = viewModel::deleteProduct,
+                                        onUpsertNotice = viewModel::upsertNotice,
+                                        onDeleteNotice = viewModel::deleteNotice,
+                                        onUpsertDriveOffer = viewModel::upsertDriveOffer,
+                                        onDeleteDriveOffer = viewModel::deleteDriveOffer,
+                                        onUpsertTopUp = viewModel::upsertTopUpPackage,
+                                        onDeleteTopUp = viewModel::deleteTopUpPackage,
+                                        onUpsertSmmWithVideo = viewModel::upsertSmmPlatformWithVideo,
+                                        onDeleteSmm = viewModel::deleteSmmPlatform,
+                                        onReviewSmmSubmission = viewModel::reviewSmmSubmission,
+                                        onUpdateSmmSubmissionCode = viewModel::updateSmmSubmissionCode,
+                                        onReviewTypingSubmission = viewModel::adminReviewTypingSubmission,
+                                        onUpsertPromoCode = viewModel::adminUpsertPromoCode,
+                                        onDeletePromoCode = viewModel::adminDeletePromoCode,
+                                        onUpsertCategory = viewModel::adminUpsertCategory,
+                                        onDeleteCategory = viewModel::adminDeleteCategory,
+                                        onUpsertDiscoverGroup = viewModel::adminUpsertDiscoverGroup,
+                                        onDeleteDiscoverGroup = viewModel::adminDeleteDiscoverGroup,
+                                        onUpsertFeedPostWithUpload = viewModel::adminUpsertFeedPostWithUpload,
+                                        onDeleteFeedPost = viewModel::adminDeleteFeedPost,
+                                        onUpsertAudioTrackWithUpload = viewModel::adminUpsertAudioTrackWithUpload,
+                                        onDeleteAudioTrack = viewModel::adminDeleteAudioTrack,
+                                        onUpdateWithdrawBanks = viewModel::adminUpdateWithdrawBanks,
+                                        onSaveAppUpdatePopup = viewModel::adminSaveAppUpdatePopup,
+                                        onDeleteAppUpdatePopup = viewModel::adminDeleteAppUpdatePopup,
+                                        onDepositClick = { showStaffDeposit = true },
+                                        onSaveCompanyAndRates = viewModel::updateCompanyAndRates,
+                                        onInspectTotpSetup = viewModel::inspectTotpSetup,
+                                        onRotateTotpSecret = viewModel::rotateTotpSecret,
+                                        onDismissTotpInspector = viewModel::dismissTotpInspector,
+                                        onLogout = viewModel::logout
+                                    )
+                                }
+                            }
+
+                            currentUser.role == UserRole.PUBLISHER -> {
+                                if (showPublisherDeposit) {
+                                    Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+                                        DepositScreen(
+                                            currentBalanceBdt = currentUser.balanceBdt,
+                                            isLoading = state.isLoading,
+                                            onBack = { showPublisherDeposit = false },
+                                            onViewHistory = { showPublisherDeposit = false },
+                                            onInitiateDeposit = { amt ->
+                                                showPublisherDeposit = false
+                                                viewModel.initiateNagorikDeposit(amt)
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    PublisherPanelRoot(
+                                        profile = currentUser,
+                                        dashboard = state.publisherDashboard,
+                                        categories = state.jobMarketplace?.categories.orEmpty(),
+                                        notices = state.notices,
+                                        isLoading = state.isLoading,
+                                        unreadNotificationCount = state.unreadNotificationCount,
+                                        withdrawBanks = state.withdrawBanks,
+                                        publisherChats = state.publisherChats,
+                                        onRefreshChats = viewModel::loadPublisherChats,
+                                        onNotificationsClick = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                            ) {
+                                                publisherNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            }
+                                            viewModel.loadNotices()
+                                            viewModel.loadNotifications()
+                                            viewModel.markNotificationsRead()
+                                            openNotificationsDialog = true
+                                        },
+                                        onDepositClick = { showPublisherDeposit = true },
+                                        onCreateMicroJob = { t, d, c, thumbs, p, s, region, fields ->
+                                            viewModel.createMicroJobWithUploads(t, d, c, thumbs, p, s, region, proofFields = fields)
+                                        },
+                                        onCreateAd = viewModel::createAdCampaignByCode,
+                                        onCreateProduct = viewModel::createProductPost,
+                                        onReviewJobSubmission = viewModel::publisherReviewJobSubmission,
+                                        onConfirmResellOrder = viewModel::publisherConfirmResellOrder,
+                                        onOpenBuyerChat = { buyerUid, publisherUid, title ->
+                                            viewModel.loadPublisherChat(buyerUid, publisherUid)
+                                            activePublisherChat = Triple(buyerUid, publisherUid, title)
+                                        },
+                                        onSubmitSupportOrReport = viewModel::submitSupportOrReport,
+                                        onSubmitFeedback = viewModel::submitFeedback,
+                                        onSubmitWithdraw = viewModel::submitWithdraw,
+                                        onLoadNotices = viewModel::loadNotices,
+                                        onOpenUrl = { url -> webPortalUrl = "Fleearn" to url },
+                                        onLogout = viewModel::logout
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                UserPanelRoot(
+                                    viewModel = viewModel,
+                                    onOpenWebPortal = { title, url -> webPortalUrl = title to url },
+                                    onOpenPublisherChat = { buyerUid, publisherUid, title ->
+                                        viewModel.loadPublisherChat(buyerUid, publisherUid)
+                                        activePublisherChat = Triple(buyerUid, publisherUid, title)
+                                    },
+                                    onOpenNotifications = {
+                                        viewModel.loadNotifications()
+                                        viewModel.markNotificationsRead()
+                                        openNotificationsDialog = true
+                                    },
+                                    onOpenAddAccountLogin = {
+                                        addAccountStartUid = currentUser.uid
+                                        showAddAccountLogin = true
+                                    }
+                                )
+                            }
+                        }
+
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .padding(12.dp)
+                        )
+                    }
+                }
+
+                state.activeNagorikCheckout?.let { checkout ->
+                    InAppWebPortalDialog(
+                        title = "Deposit Checkout",
+                        url = checkout.paymentUrl,
+                        checkoutRef = checkout,
+                        onPaymentCompleted = viewModel::completeNagorikCheckout,
+                        onDismiss = viewModel::dismissNagorikCheckout
+                    )
+                }
+
+                webPortalUrl?.let { (title, url) ->
+                    InAppWebPortalDialog(
+                        title = title,
+                        url = url,
+                        onDismiss = { webPortalUrl = null }
+                    )
+                }
+
+                state.verifiedWelcomeInfo?.let { info ->
+                    VerifiedWelcomeScreen(
+                        info = info,
+                        onContinue = viewModel::dismissVerifiedWelcome
+                    )
+                }
+
+                state.maintenancePopupTitle?.let { maintTitle ->
+                    AlertDialog(
+                        onDismissRequest = viewModel::dismissMaintenancePopup,
+                        title = { Text("Maintenance Mode") },
+                        text = { Text(maintTitle) },
+                        confirmButton = {
+                            FleearnPrimaryButton("OK", onClick = viewModel::dismissMaintenancePopup)
+                        }
+                    )
+                }
+
+                if (openNotificationsDialog) {
+                    NotificationsCenterDialog(
+                        notifications = state.notifications,
+                        onRefresh = viewModel::loadNotifications,
+                        onDismiss = { openNotificationsDialog = false }
+                    )
+                }
+
+                if (state.showUpdatePopupDialog && state.appUpdatePopup.title.isNotBlank()) {
+                    val popup = state.appUpdatePopup
+                    AlertDialog(
+                        onDismissRequest = viewModel::dismissAppUpdatePopup,
+                        title = { Text(popup.title, fontWeight = FontWeight.Bold) },
+                        text = {
+                            Text("একটি নতুন অ্যাপ আপডেট (v${popup.latestVersionCode}) পাওয়া যাচ্ছে। সেরা অভিজ্ঞতার জন্য এখনই আপডেট করুন।")
+                        },
+                        confirmButton = {
+                            FleearnPrimaryButton(
+                                text = "Update Now",
+                                onClick = {
+                                    viewModel.dismissAppUpdatePopup()
+                                    val url = popup.linkUrl.trim()
+                                    if (url.isNotBlank()) {
+                                        val opened = runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                                        }.isSuccess
+                                        if (!opened) {
+                                            webPortalUrl = popup.title to url
+                                        }
+                                    }
+                                },
+                                testTag = "app_update_confirm_btn"
+                            )
+                        },
+                        dismissButton = {
+                            TextButton(onClick = viewModel::dismissAppUpdatePopup) {
+                                Text("Later")
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationsCenterDialog(
+    notifications: List<UserNotificationItem>,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalFleearnColors.current
+    LaunchedEffect(Unit) { onRefresh() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Notifications", fontWeight = FontWeight.Bold) },
+        text = {
+            if (notifications.isEmpty()) {
+                Text(
+                    "No notifications yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(notifications, key = { it.id }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (!item.isRead) ext.softAccentBg else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, ext.glassBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(item.title, fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
+                                Text(item.body, style = MaterialTheme.typography.bodySmall)
+                                if (item.createdAtIso.isNotBlank()) {
+                                    Text(
+                                        item.createdAtIso.take(19).replace("T", " "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            FleearnPrimaryButton("Close", onClick = onDismiss)
+        }
+    )
+}
+
+@Composable
+private fun UserPanelRoot(
+    viewModel: FleearnViewModel,
+    onOpenWebPortal: (title: String, url: String) -> Unit,
+    onOpenPublisherChat: (buyerUid: String, publisherUid: String, title: String) -> Unit,
+    onOpenNotifications: () -> Unit,
+    onOpenAddAccountLogin: () -> Unit
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val recentThreads by viewModel.recentThreads.collectAsStateWithLifecycle()
+    val callLogs by viewModel.callLogs.collectAsStateWithLifecycle()
+    val blockedUids by viewModel.blockedUids.collectAsStateWithLifecycle()
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val callState by viewModel.sfuManager.callState.collectAsStateWithLifecycle()
+    val strings = LocalFleearnStrings.current
+
+    var selectedTab by remember { mutableStateOf("home") }
+    var activeHomeAction by remember { mutableStateOf<HomeQuickAction?>(null) }
+    var jobServiceSubPage by remember { mutableStateOf(JobServiceSubPage.NONE) }
+    var showDepositScreen by remember { mutableStateOf(false) }
+    var showSendMoneyScreen by remember { mutableStateOf(false) }
+    var settingsSubPage by remember { mutableStateOf(SettingsSubPage.MAIN) }
+    var isDiscoverChatOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != "discover") {
+            isDiscoverChatOpen = false
+        }
+        if (selectedTab != "job") {
+            jobServiceSubPage = JobServiceSubPage.NONE
+        }
+    }
+
+    val navTabs = remember(strings) {
+        listOf(
+            NavTabSpec("setting", strings.navSetting, Icons.Outlined.Settings),
+            NavTabSpec("job", strings.navJob, Icons.Outlined.WorkOutline),
+            NavTabSpec("home", strings.navHome, Icons.Outlined.Home, isBoldCenter = true),
+            NavTabSpec("reselling", strings.navReselling, Icons.Outlined.Storefront),
+            NavTabSpec("discover", strings.navDiscover, Icons.Outlined.Explore)
+        )
+    }
+
+    val context = LocalContext.current
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        showDepositScreen = false
+        showSendMoneyScreen = false
+        jobServiceSubPage = JobServiceSubPage.NONE
+        activeHomeAction = HomeQuickAction.NOTICE
+    }
+
+    val openDeposit: () -> Unit = {
+        activeHomeAction = null
+        showSendMoneyScreen = false
+        jobServiceSubPage = JobServiceSubPage.NONE
+        showDepositScreen = true
+    }
+
+    val openNotificationsCenter: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        onOpenNotifications()
+    }
+
+    var pendingAcceptSfuCall by remember { mutableStateOf<SfuCallSessionInfo?>(null) }
+    var pendingAcceptP2pCall by remember { mutableStateOf<P2pCallSignalInfo?>(null) }
+    val incomingCallPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val pendingSfu = pendingAcceptSfuCall
+        pendingAcceptSfuCall = null
+        if (pendingSfu != null) {
+            val audioOk = grants[Manifest.permission.RECORD_AUDIO] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val camOk = !pendingSfu.isVideo ||
+                grants[Manifest.permission.CAMERA] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (audioOk && camOk) {
+                viewModel.acceptIncomingCall(pendingSfu)
+            } else {
+                viewModel.showMessage("Microphone/Camera permission is required to answer calls.")
+                viewModel.declineIncomingCall(pendingSfu)
+            }
+        }
+
+        val pendingP2p = pendingAcceptP2pCall
+        pendingAcceptP2pCall = null
+        if (pendingP2p != null) {
+            val audioOk = grants[Manifest.permission.RECORD_AUDIO] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val camOk = !pendingP2p.isVideo ||
+                grants[Manifest.permission.CAMERA] == true ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (audioOk && camOk) {
+                viewModel.acceptIncomingP2pCall(pendingP2p)
+            } else {
+                viewModel.showMessage("Microphone/Camera permission is required to answer calls.")
+                viewModel.declineIncomingP2pCall(pendingP2p)
+            }
+        }
+    }
+
+    if (callState !is CallUiState.Idle) {
+        ActiveSfuCallOverlay(
+            callState = callState,
+            eglBase = viewModel.sfuManager.eglBase,
+            onAttachRenderers = viewModel.sfuManager::attachRenderers,
+            onDetachRenderers = viewModel.sfuManager::detachRenderers,
+            onToggleMute = viewModel.sfuManager::toggleMute,
+            onToggleCamera = viewModel.sfuManager::toggleCamera,
+            onToggleSpeaker = viewModel.sfuManager::toggleSpeaker,
+            onSwitchCamera = viewModel.sfuManager::switchCamera,
+            onEndCall = viewModel.sfuManager::endCall
+        )
+        return
+    }
+
+    if (jobServiceSubPage != JobServiceSubPage.NONE) {
+        BackHandler { jobServiceSubPage = JobServiceSubPage.NONE }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+        when {
+            showDepositScreen -> {
+                DepositScreen(
+                    currentBalanceBdt = state.currentUser?.balanceBdt ?: 0.0,
+                    isLoading = state.isLoading,
+                    onBack = { showDepositScreen = false },
+                    onViewHistory = {
+                        showDepositScreen = false
+                        activeHomeAction = null
+                        settingsSubPage = SettingsSubPage.TRANSACTIONS
+                        selectedTab = "setting"
+                    },
+                    onInitiateDeposit = { amt ->
+                        showDepositScreen = false
+                        viewModel.initiateNagorikDeposit(amt)
+                    }
+                )
+            }
+
+            showSendMoneyScreen -> {
+                SendMoneyScreen(
+                    profile = state.currentUser,
+                    isLoading = state.isLoading,
+                    onBack = { showSendMoneyScreen = false },
+                    onSubmitSendMoney = { uid, amt, pin ->
+                        viewModel.sendMoney(uid, amt, pin)
+                        showSendMoneyScreen = false
+                    }
+                )
+            }
+
+            jobServiceSubPage == JobServiceSubPage.RECHARGE -> {
+                MobileRechargeScreen(
+                    profile = state.currentUser,
+                    isLoading = state.isLoading,
+                    onBack = { jobServiceSubPage = JobServiceSubPage.NONE },
+                    onSubmitRecharge = { op, num, amt ->
+                        viewModel.submitMobileRecharge(op, num, amt, null)
+                        jobServiceSubPage = JobServiceSubPage.NONE
+                    }
+                )
+            }
+
+            jobServiceSubPage == JobServiceSubPage.DRIVE_OFFERS -> {
+                DriveOffersScreen(
+                    profile = state.currentUser,
+                    driveOffers = state.jobMarketplace?.driveOffers.orEmpty(),
+                    isLoading = state.isLoading,
+                    onBack = { jobServiceSubPage = JobServiceSubPage.NONE },
+                    onBuyDriveOffer = { op, num, price, offerId ->
+                        viewModel.submitMobileRecharge(op, num, price, offerId)
+                        jobServiceSubPage = JobServiceSubPage.NONE
+                    }
+                )
+            }
+
+            jobServiceSubPage == JobServiceSubPage.GAME_TOPUP -> {
+                GameTopUpScreen(
+                    profile = state.currentUser,
+                    packages = state.jobMarketplace?.topUpPackages.orEmpty(),
+                    isLoading = state.isLoading,
+                    onBack = { jobServiceSubPage = JobServiceSubPage.NONE },
+                    onSubmitTopUp = { game, pkgId, playerUid ->
+                        viewModel.submitGameTopUp(game, pkgId, playerUid)
+                        jobServiceSubPage = JobServiceSubPage.NONE
+                    }
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.WITHDRAW -> {
+                WithdrawScreen(
+                    profile = state.currentUser,
+                    isLoading = state.isLoading,
+                    withdrawBanks = state.withdrawBanks,
+                    onBack = { activeHomeAction = null },
+                    onSubmitWithdraw = viewModel::submitWithdraw
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.TARGET_BONUS -> {
+                TargetAndBonusScreen(
+                    progress = state.targetProgress,
+                    onBack = { activeHomeAction = null },
+                    onClaim = viewModel::claimTargetOrBonus
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.REFERRAL -> {
+                ReferralScreen(
+                    myUid = state.currentUser?.uid.orEmpty(),
+                    referralData = state.referrals,
+                    onRefresh = viewModel::loadReferrals,
+                    onBack = { activeHomeAction = null }
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.COURSE -> {
+                FeedScreen(
+                    feedPosts = state.feedPosts,
+                    onOpenUrl = onOpenWebPortal,
+                    onRefresh = viewModel::loadFeedPosts,
+                    onBack = { activeHomeAction = null }
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.POST_JOB -> {
+                PostJobHubScreen(
+                    profile = state.currentUser,
+                    categories = state.jobMarketplace?.categories.orEmpty(),
+                    postedJobs = state.userPostedJobs,
+                    isLoading = state.isLoading,
+                    onLoadPostedJobs = viewModel::loadUserPostedJobs,
+                    onCreateMicroJob = { t, d, c, thumbs, p, s, region, fields ->
+                        viewModel.createMicroJobWithUploads(t, d, c, thumbs, p, s, region, proofFields = fields)
+                    },
+                    onReviewSubmission = viewModel::reviewUserPostedJobSubmission,
+                    onOpenUrl = { url -> onOpenWebPortal("Job Proof", url) },
+                    onBack = { activeHomeAction = null }
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.NOTICE -> {
+                NoticeScreen(
+                    notices = state.notices,
+                    onRefresh = viewModel::loadNotices,
+                    onOpenUrl = { url -> onOpenWebPortal("Notice Attachment", url) },
+                    onBack = { activeHomeAction = null }
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.LEADERBOARD -> {
+                LeaderboardScreen(
+                    entries = state.leaderboard,
+                    teams = state.availableTeams,
+                    onLoad = viewModel::loadLeaderboard,
+                    onBack = { activeHomeAction = null }
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.TEAM -> {
+                TeamScreen(
+                    profile = state.currentUser,
+                    members = state.myTeamMembers,
+                    allTeams = state.availableTeams,
+                    isLoading = state.isLoading,
+                    onLoadMyTeam = viewModel::loadMyTeamMembers,
+                    onLoadAllTeams = viewModel::loadPublicTeams,
+                    onCreateTeam = viewModel::createTeam,
+                    onSwitchTeam = viewModel::switchTeam,
+                    onBack = { activeHomeAction = null }
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.TYPING_JOB -> {
+                TypingJobScreen(
+                    profile = state.currentUser,
+                    isLoading = state.isLoading,
+                    topicTitle = state.ratesConfig.typingJobTitle,
+                    onBack = { activeHomeAction = null },
+                    onSubmitArticle = viewModel::submitTypingJob
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.ADS_VIEW -> {
+                AdsViewScreen(
+                    profile = state.currentUser,
+                    adLinks = state.ratesConfig.adViewLinks,
+                    adViewState = state.dailyAdViewState,
+                    onBack = { activeHomeAction = null },
+                    onCompleteSlot = viewModel::completeAdViewSlot,
+                    onLockSlotEarly = viewModel::lockAdViewSlot
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.SMM -> {
+                SmmScreen(
+                    profile = state.currentUser,
+                    platforms = state.smmPlatforms,
+                    claimedEmails = state.claimedSmmEmails,
+                    isLoading = state.isLoading,
+                    onRefresh = viewModel::loadSmmPlatforms,
+                    onBack = { activeHomeAction = null },
+                    onOpenUrl = onOpenWebPortal,
+                    onClaimEmail = viewModel::claimSmmEmail,
+                    onSubmitSmm = viewModel::submitDynamicSmmOrder
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.QUIZ_JOB -> {
+                QuizJobScreen(
+                    profile = state.currentUser,
+                    questions = state.dailyQuizQuestions,
+                    quizState = state.dailyQuizState,
+                    isLoading = state.isLoading,
+                    onBack = { activeHomeAction = null },
+                    onSelectAnswer = viewModel::submitQuizAnswer,
+                    onTimeout = viewModel::handleQuizTimeout
+                )
+            }
+
+            else -> {
+                when (selectedTab) {
+                    "setting" -> UserSettingsScreen(
+                        profile = state.currentUser,
+                        preferences = state.preferences,
+                        transactions = state.transactions,
+                        isLoading = state.isLoading,
+                        initialSubPage = settingsSubPage,
+                        appliedPromoValidation = state.appliedPromoValidation,
+                        onValidatePromo = viewModel::validatePromoCode,
+                        onClearPromo = viewModel::clearPromoValidation,
+                        onNotificationsClick = openNotificationsCenter,
+                        onDepositClick = openDeposit,
+                        onUpdateProfile = viewModel::updateProfile,
+                        onUpdatePin = viewModel::updatePin,
+                        onToggleTotp = viewModel::toggleUserTotp,
+                        onPurchasePlan = viewModel::purchasePlan,
+                        onRenewPlan = viewModel::renewPlan,
+                        onSubmitSupportOrReport = viewModel::submitSupportOrReport,
+                        onSubmitFeedback = viewModel::submitFeedback,
+                        onLoadTransactions = viewModel::loadTransactions,
+                        onSetThemeDark = viewModel::setDarkTheme,
+                        onSetLanguage = viewModel::setLanguage,
+                        onSetCurrency = viewModel::setCurrency,
+                        onSetPremiumCustomization = viewModel::setPremiumCustomization,
+                        onUpgradeToPremiumClick = {
+                            settingsSubPage = SettingsSubPage.PLANS
+                            selectedTab = "setting"
+                        },
+                        onOpenUrl = onOpenWebPortal,
+                        onLogout = viewModel::logout,
+                        onDeleteAccount = viewModel::deleteAccount,
+                        unreadNotificationCount = state.unreadNotificationCount,
+                        audioTracks = state.audioTracks,
+                        savedAccounts = state.savedAccounts,
+                        onSetBgmSettings = viewModel::setBgmSettings,
+                        onSelectCallerTune = viewModel::selectCallerTune,
+                        onSwitchAccount = viewModel::switchSavedAccount,
+                        onRemoveSavedAccount = viewModel::removeSavedAccount,
+                        onAddAnotherAccount = onOpenAddAccountLogin
+                    )
+
+                    "job" -> UserJobScreen(
+                        profile = state.currentUser,
+                        marketplace = state.jobMarketplace,
+                        isLoading = state.isLoading,
+                        unreadNotificationCount = state.unreadNotificationCount,
+                        jobRegionFilter = state.jobRegionFilter,
+                        jobRateSort = state.jobRateSort,
+                        onNotificationsClick = openNotificationsCenter,
+                        onDepositClick = openDeposit,
+                        onOpenSendMoney = { showSendMoneyScreen = true },
+                        onOpenMobileRecharge = { jobServiceSubPage = JobServiceSubPage.RECHARGE },
+                        onOpenDriveOffers = { jobServiceSubPage = JobServiceSubPage.DRIVE_OFFERS },
+                        onOpenGameTopUp = { jobServiceSubPage = JobServiceSubPage.GAME_TOPUP },
+                        onSetRegionFilter = viewModel::setJobRegionFilter,
+                        onSetRateSort = viewModel::setJobRateSort,
+                        onRefreshCategory = { viewModel.loadUserFeeds() },
+                        onAdClick = { ad ->
+                            viewModel.recordAdImpression(ad.id)
+                            ad.targetUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                                onOpenWebPortal(ad.title, url)
+                            }
+                        },
+                        onCreateMicroJob = { t, d, c, thumbs, p, s, region, fields ->
+                            viewModel.createMicroJobWithUploads(t, d, c, thumbs, p, s, region, proofFields = fields)
+                        },
+                        onSubmitJobProof = viewModel::submitMicroJobProof,
+                        onReportProblem = { title, desc, tg ->
+                            viewModel.submitSupportOrReport("REPORT", title, desc, tg)
+                        }
+                    )
+
+                    "home" -> UserHomeScreen(
+                        profile = state.currentUser,
+                        banners = state.homeBanners,
+                        unreadNotificationCount = state.unreadNotificationCount,
+                        onNotificationsClick = openNotificationsCenter,
+                        onDepositClick = openDeposit,
+                        onActivatePlanClick = {
+                            settingsSubPage = SettingsSubPage.PLANS
+                            selectedTab = "setting"
+                        },
+                        onQuickAction = { action ->
+                            activeHomeAction = action
+                        },
+                        onBannerClick = { banner ->
+                            banner.targetUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                                onOpenWebPortal(banner.title, url)
+                            }
+                        }
+                    )
+
+                    "reselling" -> UserResellingScreen(
+                        profile = state.currentUser,
+                        feed = state.resellingFeed,
+                        favorites = favorites,
+                        myOrders = state.myResellOrders,
+                        isLoading = state.isLoading,
+                        unreadNotificationCount = state.unreadNotificationCount,
+                        resellRegionFilter = state.resellRegionFilter,
+                        onSetRegionFilter = viewModel::setResellRegionFilter,
+                        onNotificationsClick = openNotificationsCenter,
+                        onDepositClick = openDeposit,
+                        onSearch = viewModel::searchReselling,
+                        onLoadOrders = viewModel::loadResellOrders,
+                        onToggleFavorite = viewModel::toggleFavoriteProduct,
+                        onPlaceOrder = viewModel::placeResellOrder,
+                        onBannerClick = { banner ->
+                            banner.targetUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                                onOpenWebPortal(banner.title, url)
+                            }
+                        },
+                        onAdClick = { ad ->
+                            viewModel.recordAdImpression(ad.id)
+                            ad.targetUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                                onOpenWebPortal(ad.title, url)
+                            }
+                        },
+                        onOpenPublisherChat = onOpenPublisherChat,
+                        onReportProblem = { title, desc, tg ->
+                            viewModel.submitSupportOrReport("REPORT", title, desc, tg)
+                        }
+                    )
+
+                    "discover" -> UserDiscoverScreen(
+                        me = state.currentUser,
+                        preferences = state.preferences,
+                        unreadNotificationCount = state.unreadNotificationCount,
+                        publisherChats = state.publisherChats,
+                        onOpenPublisherChat = onOpenPublisherChat,
+                        recentThreads = recentThreads,
+                        callLogs = callLogs,
+                        blockedUids = blockedUids,
+                        activePeerLookup = state.activePeerLookup,
+                        discoverAdmins = state.discoverAdmins,
+                        discoverGroups = state.discoverGroups,
+                        activeGroupMessages = state.activeGroupMessages,
+                        activeGroupInfo = state.activeGroupInfo,
+                        callState = callState,
+                        eglBase = viewModel.sfuManager.eglBase,
+                        onAttachRenderers = viewModel.sfuManager::attachRenderers,
+                        onDetachRenderers = viewModel.sfuManager::detachRenderers,
+                        observeMessagesForPeer = viewModel::observeChatMessages,
+                        onNotificationsClick = openNotificationsCenter,
+                        onDepositClick = openDeposit,
+                        onUpgradeToPremiumClick = {
+                            settingsSubPage = SettingsSubPage.PLANS
+                            selectedTab = "setting"
+                        },
+                        onLookupUid = viewModel::lookupPeerForDiscover,
+                        onLoadAdmins = viewModel::loadDiscoverAdmins,
+                        onLoadGroups = viewModel::loadDiscoverGroups,
+                        onLoadGroupMessages = viewModel::loadDiscoverGroupMessages,
+                        onLoadGroupInfo = viewModel::loadDiscoverGroupInfo,
+                        onDismissGroupInfo = viewModel::clearDiscoverGroupInfo,
+                        onSendGroupMessage = viewModel::sendDiscoverGroupMessage,
+                        onSendGroupAttachment = viewModel::sendDiscoverGroupAttachment,
+                        onSendGroupVoiceNote = viewModel::sendDiscoverGroupVoiceNote,
+                        onStartGroupCall = viewModel::startDiscoverGroupCall,
+                        onSendMessage = viewModel::sendDiscoverMessage,
+                        onSendAttachment = viewModel::sendDiscoverAttachment,
+                        onSendVoiceNote = viewModel::sendDiscoverVoiceNote,
+                        onStartCall = viewModel::startDiscoverCall,
+                        onPermissionDenied = { msg -> viewModel.showMessage(msg) },
+                        onToggleMute = viewModel.sfuManager::toggleMute,
+                        onToggleCamera = viewModel.sfuManager::toggleCamera,
+                        onToggleSpeaker = viewModel.sfuManager::toggleSpeaker,
+                        onSwitchCamera = viewModel.sfuManager::switchCamera,
+                        onEndCall = viewModel.sfuManager::endCall,
+                        onUpdatePrivacy = viewModel::updateDiscoverPrivacy,
+                        onBlockUid = viewModel::blockUser,
+                        onUnblockUid = viewModel::unblockUser,
+                        onDeleteThread = viewModel::deleteChatThread,
+                        onToggleMuteThread = viewModel::toggleMuteThread,
+                        onRenameThread = viewModel::setThreadCustomName,
+                        onJoinGroupInbox = viewModel::joinDiscoverGroupInbox,
+                        onLeaveGroupInbox = viewModel::leaveDiscoverGroupInbox,
+                        onChatActiveChanged = { isDiscoverChatOpen = it }
+                    )
+                }
+            }
+        }
+
+        if (!(selectedTab == "discover" && isDiscoverChatOpen)) {
+            FloatingGlassBottomNavBar(
+                tabs = navTabs,
+                selectedRoute = selectedTab,
+                onSelect = {
+                    showDepositScreen = false
+                    showSendMoneyScreen = false
+                    jobServiceSubPage = JobServiceSubPage.NONE
+                    activeHomeAction = null
+                    settingsSubPage = SettingsSubPage.MAIN
+                    selectedTab = it
+                },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
+    }
+
+    state.incomingP2pCall?.let { incoming ->
+        AlertDialog(
+            onDismissRequest = { viewModel.declineIncomingP2pCall(incoming) },
+            title = {
+                Text(if (incoming.isVideo) "Incoming Video Call" else "Incoming Voice Call")
+            },
+            text = {
+                Text("${incoming.callerName} (UID: ${incoming.callerUid}) is calling you (Direct WebRTC).")
+            },
+            confirmButton = {
+                FleearnPrimaryButton(
+                    text = "Accept",
+                    onClick = {
+                        val needed = buildList {
+                            add(Manifest.permission.RECORD_AUDIO)
+                            if (incoming.isVideo) add(Manifest.permission.CAMERA)
+                        }
+                        val missing = needed.filter {
+                            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (missing.isEmpty()) {
+                            viewModel.acceptIncomingP2pCall(incoming)
+                        } else {
+                            pendingAcceptP2pCall = incoming
+                            incomingCallPermLauncher.launch(missing.toTypedArray())
+                        }
+                    },
+                    testTag = "accept_incoming_p2p_call_btn"
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.declineIncomingP2pCall(incoming) },
+                    modifier = Modifier.testTag("decline_incoming_p2p_call_btn")
+                ) {
+                    Text("Decline", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
+    }
+
+    state.incomingSfuCall?.let { incoming ->
+        AlertDialog(
+            onDismissRequest = { viewModel.declineIncomingCall(incoming) },
+            title = {
+                Text(if (incoming.isVideo) "Incoming Video Call" else "Incoming Voice Call")
+            },
+            text = {
+                Text("${incoming.callerName} (UID: ${incoming.callerUid}) is calling you.")
+            },
+            confirmButton = {
+                FleearnPrimaryButton(
+                    text = "Accept",
+                    onClick = {
+                        val needed = buildList {
+                            add(Manifest.permission.RECORD_AUDIO)
+                            if (incoming.isVideo) add(Manifest.permission.CAMERA)
+                        }
+                        val missing = needed.filter {
+                            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (missing.isEmpty()) {
+                            viewModel.acceptIncomingCall(incoming)
+                        } else {
+                            pendingAcceptSfuCall = incoming
+                            incomingCallPermLauncher.launch(missing.toTypedArray())
+                        }
+                    },
+                    testTag = "accept_incoming_call_btn"
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.declineIncomingCall(incoming) },
+                    modifier = Modifier.testTag("decline_incoming_call_btn")
+                ) {
+                    Text("Decline", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
+    }
+}

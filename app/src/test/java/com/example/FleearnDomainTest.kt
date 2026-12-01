@@ -1,0 +1,287 @@
+package com.example
+
+import com.example.core.crypto.TotpManager
+import com.example.domain.logic.AdminFunction
+import com.example.domain.logic.FleearnDomainEngine
+import com.example.domain.model.CompanyConfig
+import com.example.domain.model.PlanTier
+import com.example.domain.model.UserRole
+import org.junit.Assert.*
+import org.junit.Test
+
+class FleearnDomainTest {
+
+    @Test
+    fun uidGeneration_followsExact10DigitFormat() {
+        val uid = FleearnDomainEngine.generateUid(serialNumber = 7, mobileNumber = "01712345689")
+        // Mobile 01712345689 excluding first char '0' -> 1712345689
+        assertEquals(10, uid.length)
+        assertEquals("1712345689", uid)
+    }
+
+    @Test
+    fun withdrawalCharge_followsExactTieredRules() {
+        assertEquals(20.0, FleearnDomainEngine.calculateWithdrawalCharge(400.0), 0.01)
+        assertEquals(20.0, FleearnDomainEngine.calculateWithdrawalCharge(1000.0), 0.01)
+        assertEquals(30.0, FleearnDomainEngine.calculateWithdrawalCharge(1500.0), 0.01)
+        assertEquals(60.0, FleearnDomainEngine.calculateWithdrawalCharge(2000.0), 0.01)
+        assertEquals(90.0, FleearnDomainEngine.calculateWithdrawalCharge(3000.0), 0.01)
+    }
+
+    @Test
+    fun withdrawalValidation_enforcesPlanBoundsAndMonthlyLimits() {
+        val tooLow = FleearnDomainEngine.validateWithdrawal(200.0, PlanTier.BASIC, 0, 1000.0)
+        assertNotNull(tooLow)
+
+        val limitHit = FleearnDomainEngine.validateWithdrawal(500.0, PlanTier.BASIC, 2, 1000.0)
+        assertNotNull(limitHit)
+
+        val validPremium = FleearnDomainEngine.validateWithdrawal(3000.0, PlanTier.PREMIUM, 10, 3500.0)
+        assertNull(validPremium)
+    }
+
+    @Test
+    fun rbacMatrix_strictlySeparatesAdminAndSuperAdmin() {
+        assertTrue(FleearnDomainEngine.hasPermission(UserRole.ADMIN, AdminFunction.APPROVE_MICRO_JOBS))
+        assertTrue(FleearnDomainEngine.hasPermission(UserRole.ADMIN, AdminFunction.PROCESS_RECHARGE))
+        assertFalse(FleearnDomainEngine.hasPermission(UserRole.ADMIN, AdminFunction.MANAGE_WITHDRAWALS))
+        assertFalse(FleearnDomainEngine.hasPermission(UserRole.ADMIN, AdminFunction.CHANGE_BALANCE))
+        assertTrue(FleearnDomainEngine.hasPermission(UserRole.ADMIN, AdminFunction.CHANGE_UID))
+        assertFalse(FleearnDomainEngine.hasPermission(UserRole.ADMIN, AdminFunction.BAN_ACCOUNT))
+        assertFalse(FleearnDomainEngine.hasPermission(UserRole.ADMIN, AdminFunction.MANAGE_STAFF_ACCOUNTS))
+
+        AdminFunction.entries.forEach { fn ->
+            assertTrue(FleearnDomainEngine.hasPermission(UserRole.SUPER_ADMIN, fn))
+            assertFalse(FleearnDomainEngine.hasPermission(UserRole.USER, fn))
+            assertFalse(FleearnDomainEngine.hasPermission(UserRole.PUBLISHER, fn))
+        }
+    }
+
+    @Test
+    fun moderatorRbac_enforcesOnlyGrantedCustomPermissions() {
+        val granted = listOf(AdminFunction.VIEW_USERS, AdminFunction.EDIT_CONTENT_MARKETPLACE)
+        assertTrue(FleearnDomainEngine.hasPermission(UserRole.MODERATOR, AdminFunction.VIEW_USERS, granted))
+        assertTrue(FleearnDomainEngine.hasPermission(UserRole.MODERATOR, AdminFunction.EDIT_CONTENT_MARKETPLACE, granted))
+        assertFalse(FleearnDomainEngine.hasPermission(UserRole.MODERATOR, AdminFunction.MANAGE_WITHDRAWALS, granted))
+        assertFalse(FleearnDomainEngine.hasPermission(UserRole.MODERATOR, AdminFunction.MANAGE_STAFF_ACCOUNTS, granted))
+    }
+
+    @Test
+    fun totpManager_verifiesRfc6238AndSaltedPinHashes() {
+        // RFC 6238 test vector secret ("12345678901234567890" -> Base32 GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ)
+        val rfcSecret = TotpManager.base32Encode("12345678901234567890".toByteArray())
+        assertEquals("94287082".takeLast(6), TotpManager.generateTotp(rfcSecret, timeMillis = 59_000L))
+        assertTrue(TotpManager.verifyTotp(rfcSecret, "287082", timeMillis = 59_000L))
+        assertTrue(TotpManager.verifyTotp(rfcSecret, "287082", timeMillis = 65_000L)) // +/-1 step drift
+        assertFalse(TotpManager.verifyTotp(rfcSecret, "000000", timeMillis = 59_000L))
+
+        val salt = TotpManager.generateSalt()
+        val hash = TotpManager.sha256WithSalt(salt, "654321")
+        assertTrue(TotpManager.verifySaltedSha256(salt, "654321", hash))
+        assertFalse(TotpManager.verifySaltedSha256(salt, "999999", hash))
+    }
+
+    @Test
+    fun optionalTwoFactor_and_pinRecoveryDtos_doNotRequireSecurityQuestions() {
+        val secret = TotpManager.generateBase32Secret()
+        assertTrue(secret.length >= 16)
+        val validCode = TotpManager.generateTotp(secret, timeMillis = 120_000L)
+        assertEquals(6, validCode.length)
+        assertTrue(TotpManager.verifyTotp(secret, validCode, timeMillis = 120_000L))
+
+        val skippedReg = com.example.data.remote.RegisterUserRequest(
+            name = "Test User",
+            fatherName = "Father Name",
+            profilePhotoUrl = null,
+            mobile = "01711112222",
+            address = "Chittagong",
+            email = "test@fleearn.site",
+            gender = "Male",
+            age = 22,
+            country = "Bangladesh",
+            nidOrBirthReg = null,
+            referralCode = null,
+            teamName = null,
+            pin = "482910",
+            mfaEnabled = false,
+            mfaSecretBase32 = null
+        )
+        assertTrue(skippedReg.securityQuestions.isEmpty())
+        assertFalse(skippedReg.mfaEnabled)
+
+        val resetReq = com.example.data.remote.ResetPinRequest(
+            uid = "0001220101",
+            contactVerification = "01711112222",
+            newPin = "918273",
+            mfaCode = null
+        )
+        assertTrue(resetReq.securityAnswers.isEmpty())
+        assertEquals("01711112222", resetReq.contactVerification)
+
+        val deleteReq = com.example.data.remote.DeleteAccountRequest(pin = "918273")
+        assertEquals("918273", deleteReq.pin)
+        assertTrue(deleteReq.securityAnswers.isEmpty())
+    }
+
+    @Test
+    fun companyConfig_defaultsMatchChittagongIdentity() {
+        val company = CompanyConfig()
+        assertEquals("Fleearn Bangladesh Ltd.", company.companyName)
+        assertEquals("hello.fleearn@yahoo.com", company.email)
+        assertEquals("Chittagong, Bangladesh", company.address)
+    }
+
+    @Test
+    fun jobPostFee_matchesPlatformRule() {
+        val (base, fee) = FleearnDomainEngine.calculateMicroJobTotalWithFee(10.0, 20)
+        assertEquals(200.0, base, 0.01)
+        assertEquals(30.0, fee, 0.01)
+    }
+
+    @Test
+    fun quizBank_has50Questions_andRotatesSequentiallyDailyWith50PoishaReward() {
+        assertEquals(50, com.example.domain.logic.QuizBank.questions.size)
+        assertEquals(5, com.example.domain.logic.QuizBank.DAILY_QUESTION_LIMIT)
+        assertEquals(0.50, com.example.domain.logic.QuizBank.DAILY_REWARD_BDT, 0.001)
+
+        val day1 = com.example.domain.logic.QuizBank.dailyQuestionsForDate("2026-11-27")
+        val day2 = com.example.domain.logic.QuizBank.dailyQuestionsForDate("2026-11-28")
+        val day11Loop = com.example.domain.logic.QuizBank.dailyQuestionsForDate("2026-12-07")
+        assertEquals(listOf(1, 2, 3, 4, 5), day1.map { it.id })
+        assertEquals(listOf(6, 7, 8, 9, 10), day2.map { it.id })
+        assertEquals(day1.map { it.id }, day11Loop.map { it.id })
+    }
+
+    @Test
+    fun updatedPlans_targets_adCooldown_resellFees_promo_andUidMasking_matchSpec() {
+        // Basic plan price = 300 BDT, Premium min withdraw = 200 BDT
+        assertEquals(300.0, PlanTier.BASIC.lifetimePriceBdt, 0.01)
+        assertEquals(200.0, PlanTier.PREMIUM.minWithdrawBdt, 0.01)
+
+        // Targets: 4->50, 20->200, 59->500
+        assertEquals(4, FleearnDomainEngine.TARGET_DAILY_COUNT)
+        assertEquals(50.0, FleearnDomainEngine.TARGET_DAILY_BONUS_BDT, 0.01)
+        assertEquals(20, FleearnDomainEngine.TARGET_WEEKLY_COUNT)
+        assertEquals(200.0, FleearnDomainEngine.TARGET_WEEKLY_BONUS_BDT, 0.01)
+        assertEquals(59, FleearnDomainEngine.TARGET_MONTHLY_COUNT)
+        assertEquals(500.0, FleearnDomainEngine.TARGET_MONTHLY_BONUS_BDT, 0.01)
+
+        // Typing reward = 0.50 BDT, SMM placement fee = 20 BDT (email option disabled), Ad 3h cooldown = 10_800_000 ms
+        assertEquals(0.50, FleearnDomainEngine.TYPING_JOB_REWARD_BDT, 0.001)
+        assertEquals(20.0, FleearnDomainEngine.SMM_PLACEMENT_FEE_BDT, 0.001)
+        assertEquals(0.0, FleearnDomainEngine.SMM_EMAIL_PRICE_BDT, 0.001)
+        assertEquals(10_800_000L, FleearnDomainEngine.AD_VIEW_COOLDOWN_MS)
+
+        // Tiered reselling placement fees: <500 => 25, 500..1000 => 50, >1000 => 100
+        assertEquals(25.0, FleearnDomainEngine.calculateResellPlacementFee(499.0), 0.01)
+        assertEquals(50.0, FleearnDomainEngine.calculateResellPlacementFee(500.0), 0.01)
+        assertEquals(50.0, FleearnDomainEngine.calculateResellPlacementFee(1000.0), 0.01)
+        assertEquals(100.0, FleearnDomainEngine.calculateResellPlacementFee(1001.0), 0.01)
+
+        // Promo code discount clamps at 0
+        assertEquals(250.0, FleearnDomainEngine.applyPromoDiscount(300.0, 50.0), 0.01)
+        assertEquals(0.0, FleearnDomainEngine.applyPromoDiscount(300.0, 500.0), 0.01)
+
+        // UID last-4 masking
+        assertEquals("171234••••", FleearnDomainEngine.maskUidLast4("1712345689"))
+
+        // Expired plan blocks withdrawal
+        assertNotNull(FleearnDomainEngine.validateWithdrawal(200.0, PlanTier.PREMIUM, 0, 1000.0, planExpired = true))
+        assertNull(FleearnDomainEngine.validateWithdrawal(200.0, PlanTier.PREMIUM, 0, 1000.0, planExpired = false))
+    }
+
+    @Test
+    fun moshiLoginResponse_handlesLegacyLowercaseStatusAndNullPermissions() {
+        val rawJson = """
+            {
+              "success": true,
+              "message": "Welcome back, ggu",
+              "data": {
+                "token": "jwt.token.value",
+                "profile": {
+                  "uid": "0000000001",
+                  "role": "user",
+                  "name": "ggu",
+                  "fatherName": "ugg",
+                  "profilePhotoUrl": null,
+                  "mobile": "00000000001",
+                  "address": "vc",
+                  "email": "@",
+                  "gender": "Male",
+                  "age": 22,
+                  "country": "Bangladesh",
+                  "activePlan": "none",
+                  "planDaysRemaining": 0,
+                  "hasBlueVerifyBadge": false,
+                  "accountStatus": "active",
+                  "balanceBdt": 0,
+                  "totalWithdrawnBdt": 0,
+                  "loginStreakDays": 1,
+                  "accountAgeDays": 1,
+                  "createdAtIso": "2026-11-27 16:01",
+                  "monthlyWithdrawalsUsed": 0,
+                  "dailyActivityPercent": 0,
+                  "mfaEnabled": false,
+                  "grantedPermissions": null
+                }
+              }
+            }
+        """.trimIndent()
+
+        val moshi = com.example.data.remote.NetworkModule.createMoshi()
+        val type = com.squareup.moshi.Types.newParameterizedType(
+            com.example.data.remote.ApiResponse::class.java,
+            com.example.data.remote.AuthSessionResponse::class.java
+        )
+        val adapter = moshi.adapter<com.example.data.remote.ApiResponse<com.example.data.remote.AuthSessionResponse>>(type)
+        val parsed = adapter.fromJson(rawJson)
+
+        assertNotNull(parsed)
+        assertTrue(parsed!!.success)
+        assertEquals("0000000001", parsed.data!!.profile.uid)
+        assertEquals(UserRole.USER, parsed.data!!.profile.role)
+        assertEquals(PlanTier.NONE, parsed.data!!.profile.activePlan)
+        assertEquals(com.example.domain.model.AccountStatus.ACTIVE, parsed.data!!.profile.accountStatus)
+        assertTrue(parsed.data!!.profile.grantedPermissions.isEmpty())
+    }
+
+    @Test
+    fun retrofitValidateEagerly_andApiResponseUnitDeserialization_succeedForAllEndpoints() {
+        val moshi = com.example.data.remote.NetworkModule.createMoshi()
+        val service = retrofit2.Retrofit.Builder()
+            .baseUrl("https://example.com/")
+            .addConverterFactory(retrofit2.converter.moshi.MoshiConverterFactory.create(moshi))
+            .validateEagerly(true)
+            .build()
+            .create(com.example.data.remote.FleearnApiService::class.java)
+        assertNotNull(service)
+
+        val unitResponseType = com.squareup.moshi.Types.newParameterizedType(
+            com.example.data.remote.ApiResponse::class.java,
+            Unit::class.java
+        )
+        val adapter = moshi.adapter<com.example.data.remote.ApiResponse<Unit>>(unitResponseType)
+
+        val noData = adapter.fromJson("""{"success":true,"message":"Saved"}""")
+        assertNotNull(noData)
+        assertTrue(noData!!.success)
+        assertEquals("Saved", noData.message)
+
+        val nullData = adapter.fromJson("""{"success":true,"data":null,"message":"Updated"}""")
+        assertNotNull(nullData)
+        assertTrue(nullData!!.success)
+        assertEquals("Updated", nullData.message)
+
+        val objData = adapter.fromJson("""{"success":true,"data":{"ok":true},"message":"Done"}""")
+        assertNotNull(objData)
+        assertTrue(objData!!.success)
+        assertEquals("Done", objData.message)
+    }
+
+    @Test
+    fun formatMoney_usesBdtFsdUnifiedFormatWithExactDecimals() {
+        assertEquals("10.95 BDT/FSD", com.example.core.localization.formatMoney(10.95))
+        assertEquals("500 BDT/FSD", com.example.core.localization.formatMoney(500.0))
+        assertEquals("1,000.50 BDT/FSD", com.example.core.localization.formatMoney(1000.5))
+    }
+}

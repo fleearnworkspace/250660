@@ -1,0 +1,280 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.fleearnDataStore by preferencesDataStore(name = "fleearn_prefs")
+
+data class UserAppPreferences(
+    val permissionsPromptedOnce: Boolean = false,
+    val isDarkTheme: Boolean = true,
+    val languageCode: String = "en",
+    val currencyCode: String = "FSD",
+    val authToken: String? = null,
+    val activeUid: String? = null,
+    val showLastSeen: Boolean = true,
+    val showProfilePhoto: Boolean = true,
+    val showTypingIndicator: Boolean = true,
+    val showReadReceipts: Boolean = true,
+    val customIconStyle: String = "Classic",
+    val customGraphicsMode: String = "Obsidian",
+    val lastAdViewEpochMs: Long = 0L,
+    val dailyInboxMessagesSent: Int = 0,
+    val dailyInboxDateKey: String = "",
+    val previewStoreJson: String? = null,
+    val quizStatesJson: String? = null,
+    val adViewStatesJson: String? = null,
+    val seenVerifiedWelcomeUids: Set<String> = emptySet(),
+    val mutedThreadUids: Set<String> = emptySet(),
+    val joinedGroupIds: Set<String> = emptySet(),
+    val customThreadNames: Map<String, String> = emptyMap(),
+    val cachedProfileJson: String? = null,
+    val bgmEnabled: Boolean = false,
+    val selectedBgmUrl: String? = null,
+    val selectedBgmTitle: String? = null,
+    val lastUpdatePopupShownMs: Long = 0L,
+    val savedAccountsJson: String? = null
+)
+
+class AppPreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val PERMISSIONS_PROMPTED = booleanPreferencesKey("permissions_prompted_once")
+        val IS_DARK_THEME = booleanPreferencesKey("is_dark_theme")
+        val LANGUAGE_CODE = stringPreferencesKey("language_code")
+        val CURRENCY_CODE = stringPreferencesKey("currency_code")
+        val AUTH_TOKEN = stringPreferencesKey("auth_token")
+        val ACTIVE_UID = stringPreferencesKey("active_uid")
+        val SHOW_LAST_SEEN = booleanPreferencesKey("show_last_seen")
+        val SHOW_PROFILE_PHOTO = booleanPreferencesKey("show_profile_photo")
+        val SHOW_TYPING = booleanPreferencesKey("show_typing")
+        val SHOW_READ_RECEIPTS = booleanPreferencesKey("show_read_receipts")
+        val CUSTOM_ICON = stringPreferencesKey("custom_icon_style")
+        val CUSTOM_GRAPHICS = stringPreferencesKey("custom_graphics_mode")
+        val LAST_AD_VIEW_MS = longPreferencesKey("last_ad_view_ms")
+        val DAILY_MSG_SENT = intPreferencesKey("daily_msg_sent")
+        val DAILY_MSG_DATE = stringPreferencesKey("daily_msg_date")
+        val PREVIEW_STORE_JSON = stringPreferencesKey("preview_store_json")
+        val QUIZ_STATES_JSON = stringPreferencesKey("quiz_states_json")
+        val AD_VIEW_STATES_JSON = stringPreferencesKey("ad_view_states_json")
+        val SEEN_VERIFIED_WELCOME_UIDS = stringSetPreferencesKey("seen_verified_welcome_uids")
+        val MUTED_THREAD_UIDS = stringSetPreferencesKey("muted_thread_uids")
+        val JOINED_GROUP_IDS = stringSetPreferencesKey("joined_group_ids")
+        val CUSTOM_THREAD_NAMES_JSON = stringPreferencesKey("custom_thread_names_json")
+        val CACHED_PROFILE_JSON = stringPreferencesKey("cached_profile_json")
+        val BGM_ENABLED = booleanPreferencesKey("bgm_enabled")
+        val SELECTED_BGM_URL = stringPreferencesKey("selected_bgm_url")
+        val SELECTED_BGM_TITLE = stringPreferencesKey("selected_bgm_title")
+        val LAST_UPDATE_POPUP_MS = longPreferencesKey("last_update_popup_ms")
+        val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
+    }
+
+    val preferencesFlow: Flow<UserAppPreferences> = context.fleearnDataStore.data.map { prefs ->
+        UserAppPreferences(
+            permissionsPromptedOnce = prefs[Keys.PERMISSIONS_PROMPTED] ?: false,
+            isDarkTheme = prefs[Keys.IS_DARK_THEME] ?: true,
+            languageCode = prefs[Keys.LANGUAGE_CODE] ?: "en",
+            currencyCode = prefs[Keys.CURRENCY_CODE] ?: "FSD",
+            authToken = prefs[Keys.AUTH_TOKEN],
+            activeUid = prefs[Keys.ACTIVE_UID],
+            showLastSeen = prefs[Keys.SHOW_LAST_SEEN] ?: true,
+            showProfilePhoto = prefs[Keys.SHOW_PROFILE_PHOTO] ?: true,
+            showTypingIndicator = prefs[Keys.SHOW_TYPING] ?: true,
+            showReadReceipts = prefs[Keys.SHOW_READ_RECEIPTS] ?: true,
+            customIconStyle = prefs[Keys.CUSTOM_ICON] ?: "Classic",
+            customGraphicsMode = prefs[Keys.CUSTOM_GRAPHICS] ?: "Obsidian",
+            lastAdViewEpochMs = prefs[Keys.LAST_AD_VIEW_MS] ?: 0L,
+            dailyInboxMessagesSent = prefs[Keys.DAILY_MSG_SENT] ?: 0,
+            dailyInboxDateKey = prefs[Keys.DAILY_MSG_DATE] ?: "",
+            previewStoreJson = prefs[Keys.PREVIEW_STORE_JSON],
+            quizStatesJson = prefs[Keys.QUIZ_STATES_JSON],
+            adViewStatesJson = prefs[Keys.AD_VIEW_STATES_JSON],
+            seenVerifiedWelcomeUids = prefs[Keys.SEEN_VERIFIED_WELCOME_UIDS] ?: emptySet(),
+            mutedThreadUids = prefs[Keys.MUTED_THREAD_UIDS] ?: emptySet(),
+            joinedGroupIds = prefs[Keys.JOINED_GROUP_IDS] ?: emptySet(),
+            customThreadNames = parseStringMap(prefs[Keys.CUSTOM_THREAD_NAMES_JSON]),
+            cachedProfileJson = prefs[Keys.CACHED_PROFILE_JSON],
+            bgmEnabled = prefs[Keys.BGM_ENABLED] ?: false,
+            selectedBgmUrl = prefs[Keys.SELECTED_BGM_URL],
+            selectedBgmTitle = prefs[Keys.SELECTED_BGM_TITLE],
+            lastUpdatePopupShownMs = prefs[Keys.LAST_UPDATE_POPUP_MS] ?: 0L,
+            savedAccountsJson = prefs[Keys.SAVED_ACCOUNTS_JSON]
+        )
+    }
+
+    private fun parseStringMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = obj.optString(k).trim()
+                    if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun markPermissionsPrompted() {
+        context.fleearnDataStore.edit { it[Keys.PERMISSIONS_PROMPTED] = true }
+    }
+
+    suspend fun setDarkTheme(dark: Boolean) {
+        context.fleearnDataStore.edit { it[Keys.IS_DARK_THEME] = dark }
+    }
+
+    suspend fun setLanguage(code: String) {
+        context.fleearnDataStore.edit { it[Keys.LANGUAGE_CODE] = code }
+    }
+
+    suspend fun setCurrency(code: String) {
+        context.fleearnDataStore.edit { it[Keys.CURRENCY_CODE] = code }
+    }
+
+    suspend fun saveSession(token: String, uid: String) {
+        context.fleearnDataStore.edit {
+            it[Keys.AUTH_TOKEN] = token
+            it[Keys.ACTIVE_UID] = uid
+        }
+    }
+
+    suspend fun clearSession() {
+        context.fleearnDataStore.edit {
+            it.remove(Keys.AUTH_TOKEN)
+            it.remove(Keys.ACTIVE_UID)
+            it.remove(Keys.CACHED_PROFILE_JSON)
+        }
+    }
+
+    suspend fun updateDiscoverPrivacy(
+        showLastSeen: Boolean,
+        showPhoto: Boolean,
+        showTyping: Boolean,
+        showRead: Boolean
+    ) {
+        context.fleearnDataStore.edit {
+            it[Keys.SHOW_LAST_SEEN] = showLastSeen
+            it[Keys.SHOW_PROFILE_PHOTO] = showPhoto
+            it[Keys.SHOW_TYPING] = showTyping
+            it[Keys.SHOW_READ_RECEIPTS] = showRead
+        }
+    }
+
+    suspend fun setPremiumCustomization(iconStyle: String, graphicsMode: String) {
+        context.fleearnDataStore.edit {
+            it[Keys.CUSTOM_ICON] = iconStyle
+            it[Keys.CUSTOM_GRAPHICS] = graphicsMode
+        }
+    }
+
+    suspend fun setBgmSettings(enabled: Boolean, url: String?, title: String?) {
+        context.fleearnDataStore.edit { prefs ->
+            prefs[Keys.BGM_ENABLED] = enabled
+            if (url.isNullOrBlank()) prefs.remove(Keys.SELECTED_BGM_URL) else prefs[Keys.SELECTED_BGM_URL] = url
+            if (title.isNullOrBlank()) prefs.remove(Keys.SELECTED_BGM_TITLE) else prefs[Keys.SELECTED_BGM_TITLE] = title
+        }
+    }
+
+    suspend fun recordUpdatePopupShown(epochMs: Long) {
+        context.fleearnDataStore.edit { it[Keys.LAST_UPDATE_POPUP_MS] = epochMs }
+    }
+
+    suspend fun saveSavedAccountsJson(json: String?) {
+        context.fleearnDataStore.edit { prefs ->
+            if (json.isNullOrBlank()) prefs.remove(Keys.SAVED_ACCOUNTS_JSON)
+            else prefs[Keys.SAVED_ACCOUNTS_JSON] = json
+        }
+    }
+
+    suspend fun recordAdViewTimestamp(epochMs: Long) {
+        context.fleearnDataStore.edit { it[Keys.LAST_AD_VIEW_MS] = epochMs }
+    }
+
+    suspend fun incrementDailyMessageCount(dateKey: String) {
+        context.fleearnDataStore.edit { prefs ->
+            val currentDate = prefs[Keys.DAILY_MSG_DATE] ?: ""
+            val nextCount = if (currentDate == dateKey) (prefs[Keys.DAILY_MSG_SENT] ?: 0) + 1 else 1
+            prefs[Keys.DAILY_MSG_DATE] = dateKey
+            prefs[Keys.DAILY_MSG_SENT] = nextCount
+        }
+    }
+
+    suspend fun savePreviewStoreJson(json: String) {
+        context.fleearnDataStore.edit { it[Keys.PREVIEW_STORE_JSON] = json }
+    }
+
+    suspend fun saveQuizStatesJson(json: String) {
+        context.fleearnDataStore.edit { it[Keys.QUIZ_STATES_JSON] = json }
+    }
+
+    suspend fun saveAdViewStatesJson(json: String) {
+        context.fleearnDataStore.edit { it[Keys.AD_VIEW_STATES_JSON] = json }
+    }
+
+    suspend fun markVerifiedWelcomeSeen(uid: String) {
+        context.fleearnDataStore.edit { prefs ->
+            val current = prefs[Keys.SEEN_VERIFIED_WELCOME_UIDS] ?: emptySet()
+            prefs[Keys.SEEN_VERIFIED_WELCOME_UIDS] = current + uid
+        }
+    }
+
+    suspend fun toggleMuteThread(uid: String): Boolean {
+        var nowMuted = false
+        context.fleearnDataStore.edit { prefs ->
+            val current = prefs[Keys.MUTED_THREAD_UIDS] ?: emptySet()
+            if (uid in current) {
+                prefs[Keys.MUTED_THREAD_UIDS] = current - uid
+                nowMuted = false
+            } else {
+                prefs[Keys.MUTED_THREAD_UIDS] = current + uid
+                nowMuted = true
+            }
+        }
+        return nowMuted
+    }
+
+    suspend fun addJoinedGroupId(groupId: String) {
+        context.fleearnDataStore.edit { prefs ->
+            val current = prefs[Keys.JOINED_GROUP_IDS] ?: emptySet()
+            prefs[Keys.JOINED_GROUP_IDS] = current + groupId
+        }
+    }
+
+    suspend fun removeJoinedGroupId(groupId: String) {
+        context.fleearnDataStore.edit { prefs ->
+            val current = prefs[Keys.JOINED_GROUP_IDS] ?: emptySet()
+            prefs[Keys.JOINED_GROUP_IDS] = current - groupId
+        }
+    }
+
+    suspend fun setThreadCustomName(uid: String, customName: String) {
+        context.fleearnDataStore.edit { prefs ->
+            val current = parseStringMap(prefs[Keys.CUSTOM_THREAD_NAMES_JSON]).toMutableMap()
+            val cleaned = customName.trim()
+            if (cleaned.isEmpty()) current.remove(uid) else current[uid] = cleaned
+            val obj = org.json.JSONObject()
+            current.forEach { (k, v) -> obj.put(k, v) }
+            prefs[Keys.CUSTOM_THREAD_NAMES_JSON] = obj.toString()
+        }
+    }
+
+    suspend fun saveCachedProfileJson(json: String?) {
+        context.fleearnDataStore.edit { prefs ->
+            if (json.isNullOrBlank()) {
+                prefs.remove(Keys.CACHED_PROFILE_JSON)
+            } else {
+                prefs[Keys.CACHED_PROFILE_JSON] = json
+            }
+        }
+    }
+}

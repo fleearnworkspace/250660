@@ -1,0 +1,6 @@
+{
+  "name": "Fleearn",
+  "description": "Social micro-earning, reselling, and end-to-end encrypted communication platform with multi-role panels, Nagorik Pay deposits, and Cloudflare D1/R2/SFU integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

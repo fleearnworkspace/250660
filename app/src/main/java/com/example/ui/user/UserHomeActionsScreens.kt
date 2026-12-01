@@ -1,0 +1,2591 @@
+package com.example.ui.user
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.core.net.toUri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.example.core.localization.LocalAppCurrency
+import com.example.core.localization.formatMoney
+import com.example.data.remote.ReferralOverviewResponse
+import com.example.data.remote.UserPostedJobsResponse
+import com.example.domain.logic.FleearnDomainEngine
+import com.example.domain.model.*
+import com.example.ui.components.DashedEmptyStateCard
+import com.example.ui.components.FleearnBackHeader
+import java.util.Locale
+import com.example.ui.components.FleearnDarkInputField
+import com.example.ui.components.FleearnLuxuryCard
+import com.example.ui.components.FleearnPrimaryButton
+import com.example.ui.components.FleearnTrackedLabel
+import com.example.ui.theme.FleearnMagenta
+import com.example.ui.theme.FleearnMagentaBright
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.ProfitGreen
+import kotlinx.coroutines.delay
+
+@Composable
+fun SubScreenScaffold(
+    title: String,
+    subtitle: String? = null,
+    onBack: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    BackHandler(onBack = onBack)
+    Column(modifier = Modifier.fillMaxSize()) {
+        FleearnBackHeader(
+            title = title,
+            subtitle = subtitle,
+            onBack = onBack
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+fun SendMoneyScreen(
+    profile: UserProfile?,
+    isLoading: Boolean,
+    onBack: () -> Unit,
+    onSubmitSendMoney: (receiverUid: String, amount: Double, pin: String) -> Unit
+) {
+    val currency = LocalAppCurrency.current
+    val fee = FleearnDomainEngine.SEND_MONEY_FEE_BDT
+    var uid by remember { mutableStateOf("") }
+    var amountText by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
+
+    val amountVal = amountText.toDoubleOrNull() ?: 0.0
+    val totalDebit = amountVal + fee
+    val canSubmit = !isLoading &&
+        uid.length == 10 &&
+        pin.length == 6 &&
+        amountVal > 0.0 &&
+        (profile?.balanceBdt ?: 0.0) >= totalDebit
+
+    SubScreenScaffold(
+        title = "Send money",
+        subtitle = "Balance ${formatMoney(profile?.balanceBdt ?: 0.0, currency)} · fee ${formatMoney(fee, currency)}",
+        onBack = onBack
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 118.dp)
+        ) {
+            FleearnLuxuryCard(
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(18.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FleearnDarkInputField(
+                    value = uid,
+                    onValueChange = { if (it.length <= 10) uid = it.filter(Char::isDigit) },
+                    placeholder = "Recipient UID",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        letterSpacing = 1.sp
+                    ),
+                    testTag = "send_money_uid_input"
+                )
+                Spacer(Modifier.height(14.dp))
+                FleearnDarkInputField(
+                    value = amountText,
+                    onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' } },
+                    placeholder = "Amount in ${currency.code}",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    testTag = "send_money_amount_input"
+                )
+                Spacer(Modifier.height(14.dp))
+                FleearnDarkInputField(
+                    value = pin,
+                    onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
+                    placeholder = "6-digit PIN",
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    textAlign = TextAlign.Center,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        letterSpacing = 3.sp
+                    ),
+                    testTag = "send_money_pin_input"
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "Total debit: ${formatMoney(totalDebit, currency)} (includes the ${formatMoney(fee, currency)} transfer fee).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(16.dp))
+                FleearnPrimaryButton(
+                    text = if (isLoading) "Sending..." else "Send now",
+                    enabled = canSubmit,
+                    onClick = { onSubmitSendMoney(uid, amountVal, pin) },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "send_money_submit_btn"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun WithdrawScreen(
+    profile: UserProfile?,
+    isLoading: Boolean,
+    withdrawBanks: WithdrawBankSettings = WithdrawBankSettings(),
+    onBack: () -> Unit,
+    onSubmitWithdraw: (method: String, wallet: String, amount: Double, pin: String, bankDetails: BankDetailsPayload?) -> Unit
+) {
+    val currency = LocalAppCurrency.current
+    val ext = LocalFleearnColors.current
+    var method by remember { mutableStateOf("bKash") }
+    var wallet by remember { mutableStateOf("") }
+    var bankName by remember { mutableStateOf("") }
+    var accountHolderName by remember { mutableStateOf("") }
+    var accountNumber by remember { mutableStateOf("") }
+    var swiftCode by remember { mutableStateOf("") }
+    var amountText by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
+    var showManualNoticeDialog by remember { mutableStateOf(false) }
+
+    val amount = amountText.toDoubleOrNull() ?: 0.0
+    val charge = FleearnDomainEngine.calculateWithdrawalCharge(amount)
+    val totalDeducted = amount + charge
+    val plan = profile?.activePlan ?: PlanTier.NONE
+    val canWork = FleearnDomainEngine.canPerformWork(profile)
+    val isMethodEnabled = when (method) {
+        "bKash" -> withdrawBanks.bkashEnabled
+        "Nagad" -> withdrawBanks.nagadEnabled
+        "Redotpay" -> withdrawBanks.redotpayEnabled
+        "Swift" -> withdrawBanks.swiftEnabled
+        else -> true
+    }
+    val validationErr = if (amount > 0.0) {
+        FleearnDomainEngine.validateWithdrawal(
+            amountBdt = amount,
+            plan = plan,
+            monthlyWithdrawsUsed = profile?.monthlyWithdrawalsUsed ?: 0,
+            balanceBdt = profile?.balanceBdt ?: 0.0,
+            planExpired = profile?.planExpired == true
+        )
+    } else null
+
+    val isDestinationValid = when (method) {
+        "bKash", "Nagad" -> wallet.length >= 10
+        "Redotpay" -> wallet.trim().isNotBlank()
+        "Swift" -> bankName.trim().isNotBlank() &&
+            accountHolderName.trim().isNotBlank() &&
+            accountNumber.trim().isNotBlank() &&
+            swiftCode.trim().isNotBlank()
+        else -> false
+    }
+
+    SubScreenScaffold(
+        title = "Withdraw",
+        subtitle = "Balance ${formatMoney(profile?.balanceBdt ?: 0.0, currency)}",
+        onBack = onBack
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 118.dp)
+        ) {
+            if (!canWork) {
+                PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
+                Spacer(Modifier.height(12.dp))
+            }
+
+            FleearnLuxuryCard(
+                cornerRadius = 22.dp,
+                containerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Plan: ${plan.displayName}", fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
+                Spacer(Modifier.height(4.dp))
+                Text("Range: ${plan.minWithdrawBdt.toInt()} - ${plan.maxWithdrawBdt.toInt()} ${currency.code}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Monthly limit: ${plan.monthlyWithdrawLimit?.let { "${profile?.monthlyWithdrawalsUsed ?: 0}/$it used" } ?: "Unlimited"}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            FleearnLuxuryCard(
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(18.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FleearnTrackedLabel("WALLET / BANK METHOD")
+                val methods = listOf("bKash", "Nagad", "Redotpay", "Swift")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    methods.chunked(2).forEach { rowMethods ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            rowMethods.forEach { m ->
+                                val selected = method == m
+                                val enabledForBank = when (m) {
+                                    "bKash" -> withdrawBanks.bkashEnabled
+                                    "Nagad" -> withdrawBanks.nagadEnabled
+                                    "Redotpay" -> withdrawBanks.redotpayEnabled
+                                    else -> withdrawBanks.swiftEnabled
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) ext.softAccentBg else if (ext.isDark) Color(0xFF191115) else MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 0.dp,
+                                    border = BorderStroke(1.dp, if (selected) FleearnMagenta else ext.glassBorder),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable {
+                                            method = m
+                                            wallet = ""
+                                        }
+                                        .testTag("withdraw_method_$m")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .padding(vertical = 12.dp, horizontal = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (enabledForBank) m else "$m (বন্ধ)",
+                                            color = if (!enabledForBank) MaterialTheme.colorScheme.error
+                                            else if (selected) FleearnMagentaBright
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!isMethodEnabled) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "এই ব্যাংক উইথড্র বন্ধ রয়েছে",
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                when (method) {
+                    "bKash", "Nagad" -> {
+                        FleearnTrackedLabel("$method WALLET NUMBER")
+                        FleearnDarkInputField(
+                            value = wallet,
+                            onValueChange = { wallet = it.filter(Char::isDigit) },
+                            placeholder = "01XXXXXXXXX",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            testTag = "withdraw_wallet_input"
+                        )
+                    }
+                    "Redotpay" -> {
+                        FleearnTrackedLabel("REDOTPAY UID / EMAIL")
+                        FleearnDarkInputField(
+                            value = wallet,
+                            onValueChange = { wallet = it },
+                            placeholder = "Enter Redotpay UID or Email",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            testTag = "withdraw_wallet_input"
+                        )
+                    }
+                    "Swift" -> {
+                        FleearnTrackedLabel("SWIFT BANK DETAILS")
+                        FleearnDarkInputField(
+                            value = bankName,
+                            onValueChange = { bankName = it },
+                            placeholder = "Bank Name",
+                            testTag = "withdraw_swift_bank_input"
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        FleearnDarkInputField(
+                            value = accountHolderName,
+                            onValueChange = { accountHolderName = it },
+                            placeholder = "Account Holder Name",
+                            testTag = "withdraw_swift_holder_input"
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        FleearnDarkInputField(
+                            value = accountNumber,
+                            onValueChange = { accountNumber = it },
+                            placeholder = "Account Number / IBAN",
+                            testTag = "withdraw_swift_account_input"
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        FleearnDarkInputField(
+                            value = swiftCode,
+                            onValueChange = { swiftCode = it.uppercase() },
+                            placeholder = "SWIFT / BIC Code",
+                            testTag = "withdraw_swift_code_input"
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                FleearnTrackedLabel("WITHDRAW AMOUNT (${currency.code})")
+                FleearnDarkInputField(
+                    value = amountText,
+                    onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' } },
+                    placeholder = "Enter amount",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    testTag = "withdraw_amount_input"
+                )
+
+                Spacer(Modifier.height(14.dp))
+                FleearnTrackedLabel("6-DIGIT PIN")
+                FleearnDarkInputField(
+                    value = pin,
+                    onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
+                    placeholder = "6-digit PIN",
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    textAlign = TextAlign.Center,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(letterSpacing = 3.sp),
+                    testTag = "withdraw_pin_input"
+                )
+
+                if (amount > 0) {
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "Withdraw charge: ${formatMoney(charge, currency)} · Total deduction: ${formatMoney(totalDeducted, currency)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                validationErr?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+
+                Spacer(Modifier.height(16.dp))
+                FleearnPrimaryButton(
+                    text = if (isLoading) "Submitting..." else "Confirm withdraw",
+                    enabled = !isLoading && canWork && isMethodEnabled && isDestinationValid && pin.length == 6 && amount > 0 && validationErr == null,
+                    onClick = { showManualNoticeDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "withdraw_confirm_btn"
+                )
+            }
+        }
+    }
+
+    if (showManualNoticeDialog) {
+        ManualProcessingNoticeDialog(
+            title = "উইথড্র ম্যানুয়াল প্রসেসিং",
+            message = "আমাদের পেমেন্ট সার্ভিসটি বর্তমানে ম্যানুয়ালি প্রসেস করা হয়। আপনার উইথড্র রিকোয়েস্ট সম্পন্ন হতে ১ থেকে ৩৬ ঘণ্টা সময় লাগতে পারে। অনুগ্রহ করে অপেক্ষা করুন।",
+            onConfirm = {
+                showManualNoticeDialog = false
+                val payload = if (method == "Swift") {
+                    BankDetailsPayload(
+                        bankName = bankName.trim(),
+                        accountHolderName = accountHolderName.trim(),
+                        accountNumber = accountNumber.trim(),
+                        swiftCode = swiftCode.trim()
+                    )
+                } else null
+                val destWallet = if (method == "Swift") accountNumber.trim() else wallet.trim()
+                onSubmitWithdraw(method, destWallet, amount, pin, payload)
+            },
+            onDismiss = { showManualNoticeDialog = false }
+        )
+    }
+}
+
+@Composable
+fun TargetAndBonusScreen(
+    progress: TargetProgress,
+    onBack: () -> Unit,
+    onClaim: (String) -> Unit
+) {
+    SubScreenScaffold(
+        title = "Target & bonus",
+        subtitle = "Verified referral milestones (Basic/Standard/Premium)",
+        onBack = onBack
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 118.dp)
+        ) {
+            TargetCard(
+                title = "Daily Target (5 Verified Referrals)",
+                subtitle = "Reward: 100 BDT · Daily active plan referrals",
+                current = progress.dailyRefs,
+                target = progress.dailyTarget.takeIf { it > 0 } ?: 5,
+                claimed = progress.dailyClaimed,
+                onClaim = { onClaim("DAILY") }
+            )
+            TargetCard(
+                title = "Weekly Target (20 Verified Referrals)",
+                subtitle = "Reward: 250 BDT · Weekly verified referrals",
+                current = progress.weeklyRefs,
+                target = progress.weeklyTarget.takeIf { it > 0 } ?: 20,
+                claimed = progress.weeklyClaimed,
+                onClaim = { onClaim("WEEKLY") }
+            )
+            TargetCard(
+                title = "Monthly Target (50 Verified Referrals)",
+                subtitle = "Reward: 500 BDT · Full calendar month (1st – end of month)",
+                current = progress.monthlyRefs,
+                target = progress.monthlyTarget.takeIf { it > 0 } ?: 50,
+                claimed = progress.monthlyClaimed,
+                onClaim = { onClaim("MONTHLY") }
+            )
+            TargetCard(
+                title = "Yearly Target (500 Verified Referrals)",
+                subtitle = "Reward: 1,000 BDT · Calendar year (Jan 1 – Dec 31)",
+                current = progress.yearlyRefs,
+                target = progress.yearlyTarget.takeIf { it > 0 } ?: 500,
+                claimed = progress.yearlyClaimed,
+                onClaim = { onClaim("YEARLY") }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TargetCard(
+    title: String,
+    subtitle: String,
+    current: Int,
+    target: Int,
+    claimed: Boolean,
+    onClaim: () -> Unit
+) {
+    val pct = (current.toFloat() / target.coerceAtLeast(1)).coerceIn(0f, 1f)
+    FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(10.dp))
+        LinearProgressIndicator(
+            progress = { pct },
+            color = FleearnMagenta,
+            trackColor = LocalFleearnColors.current.softAccentBg,
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("$current / $target", fontWeight = FontWeight.SemiBold)
+            FleearnPrimaryButton(
+                text = if (claimed) "Claimed" else "Claim",
+                enabled = !claimed && current >= target,
+                onClick = onClaim
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlanRequiredGateBanner(planExpired: Boolean) {
+    FleearnLuxuryCard(
+        borderColor = MaterialTheme.colorScheme.error,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Icons.Outlined.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (planExpired) "প্ল্যানের মেয়াদ শেষ হয়েছে" else "প্ল্যান সক্রিয় নেই",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Text(
+                    text = "কাজ ও ইনকাম করতে আগে মেম্বারশিপ প্ল্যান (Basic / Standard / Premium) কিনুন বা রিনিউ করুন।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualProcessingNoticeDialog(
+    title: String,
+    message: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            FleearnPrimaryButton(text = "সাবমিট করুন", onClick = onConfirm)
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("বাতিল") }
+        }
+    )
+}
+
+@Composable
+fun ReferralScreen(
+    myUid: String,
+    referralData: ReferralOverviewResponse?,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit
+) {
+    LaunchedEffect(Unit) { onRefresh() }
+    val ext = LocalFleearnColors.current
+    var tab by remember { mutableIntStateOf(0) } // 0 = Upline, 1 = Downline
+    val clipboard = LocalClipboardManager.current
+
+    SubScreenScaffold(
+        title = "Referral",
+        subtitle = "3-generation commission network",
+        onBack = onBack
+    ) {
+        FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+            FleearnTrackedLabel("YOUR REFERRAL CODE (UID)")
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text(myUid, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.headlineMedium, color = FleearnMagentaBright)
+                FleearnPrimaryButton("Copy", icon = Icons.Filled.ContentCopy, onClick = { clipboard.setText(AnnotatedString(myUid)) })
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Commission when referred member activates a plan: Gen 1 = 100 FSD · Gen 2 = 30 FSD · Gen 3 = 20 FSD",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            tonalElevation = 0.dp,
+            border = BorderStroke(1.dp, ext.glassBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(modifier = Modifier.fillMaxWidth().padding(4.dp)) {
+                listOf("Upline", "Downline").forEachIndexed { idx, label ->
+                    val selected = tab == idx
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (selected) ext.segmentedActivePill else Color.Transparent,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { tab = idx }
+                    ) {
+                        Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val list = if (tab == 0) referralData?.uplineChain.orEmpty() else referralData?.downlineMembers.orEmpty()
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 118.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (list.isEmpty()) {
+                item {
+                    DashedEmptyStateCard(
+                        icon = Icons.Outlined.GroupAdd,
+                        title = "No referral records yet."
+                    )
+                }
+            }
+            items(list) { member ->
+                FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(
+                            model = member.photoUrl,
+                            contentDescription = member.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(44.dp).clip(CircleShape)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(member.name, fontWeight = FontWeight.Bold)
+                            Text("UID: ${member.uid} · Gen ${member.generation}", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        AssistChip(
+                            onClick = {},
+                            label = { Text(if (member.isPlanActive) "Verified" else "Unverified") }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NoticeScreen(
+    notices: List<NoticeItem>,
+    onRefresh: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    LaunchedEffect(Unit) { onRefresh() }
+    SubScreenScaffold(
+        title = "Notice board",
+        subtitle = "Official announcements from Fleearn",
+        onBack = onBack
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 118.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (notices.isEmpty()) {
+                item {
+                    DashedEmptyStateCard(
+                        icon = Icons.Outlined.Campaign,
+                        title = "No notices published yet."
+                    )
+                }
+            }
+            items(notices) { item ->
+                FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(item.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(item.bodyText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    item.attachmentUrl?.let { url ->
+                        Spacer(Modifier.height(8.dp))
+                        if (item.attachmentType == "IMAGE") {
+                            AsyncImage(model = url, contentDescription = item.title, modifier = Modifier.fillMaxWidth().height(160.dp))
+                        } else {
+                            FleearnPrimaryButton("Open ${item.attachmentType}", onClick = { onOpenUrl(url) })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LeaderboardScreen(
+    entries: List<LeaderboardEntry>,
+    teams: List<TeamInfo>,
+    onLoad: (String?) -> Unit,
+    onBack: () -> Unit
+) {
+    LaunchedEffect(Unit) { onLoad(null) }
+    val currency = LocalAppCurrency.current
+    val ext = LocalFleearnColors.current
+    var selectedTeam by remember { mutableStateOf<String?>(null) }
+    val rankedEntries = remember(entries) {
+        entries.sortedByDescending { it.balanceBdt }
+    }
+
+    SubScreenScaffold(
+        title = "Leaderboard",
+        subtitle = "Top 100 members by balance",
+        onBack = onBack
+    ) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = selectedTeam == null,
+                onClick = { selectedTeam = null; onLoad(null) },
+                label = { Text("Global Top 100") }
+            )
+            teams.take(4).forEach { team ->
+                FilterChip(
+                    selected = selectedTeam == team.name,
+                    onClick = { selectedTeam = team.name; onLoad(team.name) },
+                    label = { Text(team.name) }
+                )
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 118.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (rankedEntries.isEmpty()) {
+                item {
+                    DashedEmptyStateCard(
+                        icon = Icons.Outlined.EmojiEvents,
+                        title = "No rankings loaded yet."
+                    )
+                }
+            }
+            items(rankedEntries.take(100).size) { idx ->
+                val e = rankedEntries[idx]
+                val displayRank = if (e.rank > 0) e.rank else (idx + 1)
+                FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "#$displayRank",
+                            fontWeight = FontWeight.Bold,
+                            color = FleearnMagentaBright,
+                            modifier = Modifier.widthIn(min = 34.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        AsyncImage(
+                            model = e.photoUrl,
+                            contentDescription = e.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = e.name,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (e.activePlan.isNotBlank() && e.activePlan != "NONE") {
+                                    Spacer(Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = ext.softAccentBg
+                                    ) {
+                                        Text(
+                                            text = e.activePlan,
+                                            color = FleearnMagentaBright,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "UID: ${FleearnDomainEngine.maskUidLast4(e.uid)}",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = formatMoney(e.balanceBdt, currency),
+                            color = ext.profitGreen,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TeamScreen(
+    profile: UserProfile?,
+    members: List<TeamMemberSafeView>,
+    allTeams: List<TeamInfo>,
+    isLoading: Boolean,
+    onLoadMyTeam: () -> Unit,
+    onLoadAllTeams: () -> Unit,
+    onCreateTeam: (name: String, description: String, teamLink: String, leaderTelegram: String, admin1Telegram: String, admin2Telegram: String) -> Unit,
+    onSwitchTeam: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    LaunchedEffect(Unit) {
+        onLoadMyTeam()
+        onLoadAllTeams()
+    }
+    val currency = LocalAppCurrency.current
+    val ext = LocalFleearnColors.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = My Team, 1 = Discover
+    var teamNameInput by remember { mutableStateOf("") }
+    var descriptionInput by remember { mutableStateOf("") }
+    var teamLinkInput by remember { mutableStateOf("") }
+    var leaderTelegramInput by remember { mutableStateOf("") }
+    var admin1TelegramInput by remember { mutableStateOf("") }
+    var admin2TelegramInput by remember { mutableStateOf("") }
+    var discoverQuery by remember { mutableStateOf("") }
+    var pendingSwitchTeam by remember { mutableStateOf<TeamInfo?>(null) }
+    var showCreateCard by remember { mutableStateOf(false) }
+
+    val feeAmount = FleearnDomainEngine.TEAM_CREATE_FEE_BDT.toInt()
+    val rankedMembers = remember(members) { members.sortedByDescending { it.balanceBdt } }
+    val filteredTeams = remember(allTeams, discoverQuery) {
+        val q = discoverQuery.trim()
+        if (q.isBlank()) allTeams
+        else allTeams.filter { it.name.contains(q, ignoreCase = true) }
+    }
+    val currentTeamName = profile?.teamName?.trim().orEmpty()
+    val currentTeamInfo = remember(allTeams, currentTeamName) {
+        allTeams.firstOrNull { currentTeamName.isNotBlank() && it.name.equals(currentTeamName, ignoreCase = true) }
+    }
+
+    SubScreenScaffold(
+        title = "Team hub",
+        subtitle = if (currentTeamName.isNotBlank()) "Current team: $currentTeamName" else "Build, join, or switch your team",
+        onBack = onBack
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            tonalElevation = 0.dp,
+            border = BorderStroke(1.dp, ext.glassBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(modifier = Modifier.fillMaxWidth().padding(4.dp)) {
+                val tabItems = listOf("My Team", "Discover (${allTeams.size})")
+                tabItems.forEachIndexed { idx, label ->
+                    val selected = selectedTab == idx
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (selected) ext.segmentedActivePill else Color.Transparent,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .testTag(if (idx == 0) "team_tab_my_team" else "team_tab_discover")
+                            .clickable {
+                                selectedTab = idx
+                                if (idx == 1) onLoadAllTeams() else onLoadMyTeam()
+                            }
+                    ) {
+                        Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (selectedTab == 0) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 118.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showCreateCard = !showCreateCard },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Create a New Team ($feeAmount FSD Fee)", fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Teams appear on Sign-Up & Discover with contact info.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showCreateCard) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = "Toggle Create Team"
+                            )
+                        }
+                        if (showCreateCard) {
+                            Spacer(Modifier.height(12.dp))
+                            FleearnDarkInputField(
+                                value = teamNameInput,
+                                onValueChange = { teamNameInput = it },
+                                placeholder = "Team Name *",
+                                testTag = "team_create_name_input"
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FleearnDarkInputField(
+                                value = descriptionInput,
+                                onValueChange = { descriptionInput = it },
+                                placeholder = "Team Description",
+                                singleLine = false,
+                                testTag = "team_create_desc_input"
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FleearnDarkInputField(
+                                value = teamLinkInput,
+                                onValueChange = { teamLinkInput = it },
+                                placeholder = "Team Link (Telegram / Group URL)",
+                                testTag = "team_create_link_input"
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FleearnDarkInputField(
+                                value = leaderTelegramInput,
+                                onValueChange = { leaderTelegramInput = it },
+                                placeholder = "Leader Telegram (@username)",
+                                testTag = "team_create_leader_tg_input"
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FleearnDarkInputField(
+                                value = admin1TelegramInput,
+                                onValueChange = { admin1TelegramInput = it },
+                                placeholder = "Admin 1 Telegram (@username)",
+                                testTag = "team_create_admin1_tg_input"
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FleearnDarkInputField(
+                                value = admin2TelegramInput,
+                                onValueChange = { admin2TelegramInput = it },
+                                placeholder = "Admin 2 Telegram (@username)",
+                                testTag = "team_create_admin2_tg_input"
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            FleearnPrimaryButton(
+                                text = "Pay $feeAmount FSD & Create Team",
+                                enabled = !isLoading && teamNameInput.isNotBlank() && (profile?.activePlan?.canCreateTeam == true) && (profile.balanceBdt >= FleearnDomainEngine.TEAM_CREATE_FEE_BDT),
+                                onClick = {
+                                    onCreateTeam(
+                                        teamNameInput.trim(),
+                                        descriptionInput.trim(),
+                                        teamLinkInput.trim(),
+                                        leaderTelegramInput.trim(),
+                                        admin1TelegramInput.trim(),
+                                        admin2TelegramInput.trim()
+                                    )
+                                    teamNameInput = ""
+                                    descriptionInput = ""
+                                    teamLinkInput = ""
+                                    leaderTelegramInput = ""
+                                    admin1TelegramInput = ""
+                                    admin2TelegramInput = ""
+                                    showCreateCard = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "team_create_submit_btn"
+                            )
+                            if (profile?.activePlan?.canCreateTeam != true) {
+                                Spacer(Modifier.height(6.dp))
+                                Text("Requires active Standard or Premium plan.", color = ext.warningAmber, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+
+                currentTeamInfo?.let { team ->
+                    item {
+                        TeamDetailsInfoCard(
+                            team = team,
+                            onOpenLink = { url ->
+                                val normalized = if (url.startsWith("http", ignoreCase = true)) url else "https://$url"
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, normalized.toUri())) }
+                            },
+                            onCopyHandle = { handle -> clipboard.setText(AnnotatedString(handle)) }
+                        )
+                    }
+                }
+
+                item {
+                    Text("Team Leaderboard (${rankedMembers.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+
+                if (rankedMembers.isEmpty()) {
+                    item {
+                        DashedEmptyStateCard(
+                            icon = Icons.Outlined.Group,
+                            title = if (currentTeamName.isBlank()) "You haven't joined a team yet. Check Discover!" else "No team members found."
+                        )
+                    }
+                }
+                items(rankedMembers.size) { idx ->
+                    val m = rankedMembers[idx]
+                    FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "#${idx + 1}",
+                                fontWeight = FontWeight.Bold,
+                                color = FleearnMagentaBright,
+                                modifier = Modifier.widthIn(min = 32.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            AsyncImage(
+                                model = m.photoUrl,
+                                contentDescription = m.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(m.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "UID: ${FleearnDomainEngine.maskUidLast4(m.uid)} · Plan: ${m.activePlan}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = formatMoney(m.balanceBdt, currency),
+                                color = ext.profitGreen,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            FleearnDarkInputField(
+                value = discoverQuery,
+                onValueChange = { discoverQuery = it },
+                placeholder = "Search teams by name...",
+                testTag = "team_discover_search_input"
+            )
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (filteredTeams.isEmpty()) {
+                    item {
+                        DashedEmptyStateCard(
+                            icon = Icons.Outlined.Explore,
+                            title = if (discoverQuery.isBlank()) "No teams available yet." else "No teams match \"$discoverQuery\"."
+                        )
+                    }
+                }
+                items(filteredTeams, key = { it.id.ifBlank { it.name } }) { team ->
+                    val isCurrent = currentTeamName.isNotBlank() && currentTeamName.equals(team.name, ignoreCase = true)
+                    FleearnLuxuryCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("discover_team_card_${team.name}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = team.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (isCurrent) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = ProfitGreen.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "Current",
+                                                color = ProfitGreen,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "${team.memberCount} members • Leader: ${FleearnDomainEngine.maskUidLast4(team.leaderUid)}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            if (!isCurrent) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (currentTeamName.isNotBlank()) {
+                                            pendingSwitchTeam = team
+                                        } else {
+                                            onSwitchTeam(team.name)
+                                        }
+                                    },
+                                    enabled = !isLoading,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("team_switch_btn_${team.name}")
+                                ) {
+                                    Text(
+                                        text = if (currentTeamName.isNotBlank()) "Switch" else "Join",
+                                        fontWeight = FontWeight.Bold,
+                                        color = FleearnMagentaBright
+                                    )
+                                }
+                            }
+                        }
+                        if (team.description.isNotBlank() || team.teamLink.isNotBlank() ||
+                            team.leaderTelegram.isNotBlank() || team.admin1Telegram.isNotBlank() || team.admin2Telegram.isNotBlank()
+                        ) {
+                            Spacer(Modifier.height(8.dp))
+                            TeamMetaLines(
+                                team = team,
+                                onOpenLink = { url ->
+                                    val normalized = if (url.startsWith("http", ignoreCase = true)) url else "https://$url"
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, normalized.toUri())) }
+                                },
+                                onCopyHandle = { handle -> clipboard.setText(AnnotatedString(handle)) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingSwitchTeam?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingSwitchTeam = null },
+            title = { Text("Switch Team?") },
+            text = {
+                Text(
+                    "আপনি কি আপনার বর্তমান টিম '$currentTeamName' থেকে '${target.name}' টিমে সুইচ করতে চান?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingSwitchTeam = null
+                        onSwitchTeam(target.name)
+                    }
+                ) {
+                    Text("Switch Team")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSwitchTeam = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun TeamDetailsInfoCard(
+    team: TeamInfo,
+    onOpenLink: (String) -> Unit,
+    onCopyHandle: (String) -> Unit
+) {
+    FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+        Text("My Team Info · ${team.name}", fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
+        Spacer(Modifier.height(6.dp))
+        TeamMetaLines(team = team, onOpenLink = onOpenLink, onCopyHandle = onCopyHandle)
+    }
+}
+
+@Composable
+private fun TeamMetaLines(
+    team: TeamInfo,
+    onOpenLink: (String) -> Unit,
+    onCopyHandle: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (team.description.isNotBlank()) {
+            Text(team.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (team.teamLink.isNotBlank()) {
+            Text(
+                text = "Link: ${team.teamLink}",
+                style = MaterialTheme.typography.labelMedium,
+                color = FleearnMagentaBright,
+                modifier = Modifier.clickable { onOpenLink(team.teamLink) }
+            )
+        }
+        val handles = listOfNotNull(
+            team.leaderTelegram.takeIf { it.isNotBlank() }?.let { "Leader: $it" to it },
+            team.admin1Telegram.takeIf { it.isNotBlank() }?.let { "Admin 1: $it" to it },
+            team.admin2Telegram.takeIf { it.isNotBlank() }?.let { "Admin 2: $it" to it }
+        )
+        if (handles.isNotEmpty()) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                handles.forEach { (label, raw) ->
+                    AssistChip(
+                        onClick = { onCopyHandle(raw) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TypingJobScreen(
+    profile: UserProfile? = null,
+    isLoading: Boolean,
+    topicTitle: String = "",
+    onBack: () -> Unit,
+    onSubmitArticle: (String) -> Unit
+) {
+    var article by remember { mutableStateOf("") }
+    val wordCount = FleearnDomainEngine.countWords(article)
+    val canWork = FleearnDomainEngine.canPerformWork(profile)
+    val displayTopic = topicTitle.trim().ifBlank { "আজকের বিষয় অ্যাডমিন প্যানেল থেকে নির্ধারিত হবে" }
+    SubScreenScaffold(
+        title = "Typing job",
+        subtitle = "300+ words · 50 Poisha (0.50 BDT) · Max 1/day",
+        onBack = onBack
+    ) {
+        if (!canWork) {
+            PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
+            Spacer(Modifier.height(10.dp))
+        }
+        FleearnLuxuryCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("typing_topic_card")
+        ) {
+            Text(
+                text = "আজকের লেখার বিষয় (300+ ওয়ার্ড · দিনে সর্বোচ্চ ১টি)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = FleearnMagentaBright
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = displayTopic,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "এই বিষয়ের উপর ৩০০+ ওয়ার্ড লিখে সাবমিট করুন। অ্যাডমিন বা মডারেটর অ্যাপ্রুভ করলে ৫০ পয়সা (0.50 টাকা) যুক্ত হবে।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Words: $wordCount / 300",
+            fontWeight = FontWeight.Bold,
+            color = if (wordCount >= 300) LocalFleearnColors.current.profitGreen else FleearnMagentaBright
+        )
+        Spacer(Modifier.height(8.dp))
+        FleearnDarkInputField(
+            value = article,
+            onValueChange = { article = it },
+            placeholder = "Write 300+ words on the topic above...",
+            singleLine = false,
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        )
+        Spacer(Modifier.height(12.dp))
+        FleearnPrimaryButton(
+            text = if (isLoading) "Submitting..." else "Submit article (50 Poisha)",
+            enabled = !isLoading && canWork && wordCount >= 300,
+            onClick = { onSubmitArticle(article) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(118.dp))
+    }
+}
+
+@Composable
+fun AdsViewScreen(
+    profile: UserProfile? = null,
+    adLinks: List<String>,
+    adViewState: DailyAdViewState,
+    onBack: () -> Unit,
+    onCompleteSlot: (Int) -> Unit,
+    onLockSlotEarly: (Int) -> Unit
+) {
+    val totalSlots = FleearnDomainEngine.AD_VIEW_DAILY_LIMIT
+    val totalDurationSec = FleearnDomainEngine.AD_VIEW_DURATION_SECONDS
+    val canWork = FleearnDomainEngine.canPerformWork(profile)
+    val activePlan = profile?.activePlan ?: PlanTier.NONE
+    val rewardPerLink = FleearnDomainEngine.adRewardForPlan(activePlan, profile?.planExpired == true)
+        .let { if (it > 0.0) it else FleearnDomainEngine.AD_VIEW_REWARD_BDT }
+    val poishaInt = (rewardPerLink * 100).toInt()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+
+    val rawStatuses = remember(adViewState.slotStatuses) {
+        (adViewState.slotStatuses + List(totalSlots) { "PENDING" })
+            .take(totalSlots)
+            .map { if (it == "COMPLETED" || it == "LOCKED") it else "PENDING" }
+    }
+    val elapsedSinceCycleMs = if (adViewState.cycleStartedAtMs > 0L) (nowMs - adViewState.cycleStartedAtMs).coerceAtLeast(0L) else 0L
+    val remainingCooldownMs = (FleearnDomainEngine.AD_VIEW_COOLDOWN_MS - elapsedSinceCycleMs).coerceAtLeast(0L)
+    val isCooldownResetReady = adViewState.cycleStartedAtMs > 0L && remainingCooldownMs == 0L
+    val statuses = if (isCooldownResetReady) List(totalSlots) { "PENDING" } else rawStatuses
+
+    val completedCount = statuses.count { it == "COMPLETED" }
+    val processedCount = statuses.count { it != "PENDING" }
+    val isCycleBlocked = processedCount >= totalSlots && !isCooldownResetReady
+    val remMinutesTotal = (remainingCooldownMs / 60_000L).toInt().coerceAtLeast(0)
+    val remSecs = ((remainingCooldownMs % 60_000L) / 1000L).toInt().coerceAtLeast(0)
+
+    var activeSlotIndex by remember { mutableStateOf<Int?>(null) }
+    var activeUrl by remember { mutableStateOf("") }
+
+    SubScreenScaffold(
+        title = "Ads view",
+        subtitle = "৫টি লিংক • প্রতি ২ মিনিটে $poishaInt পয়সা • ৪০ মিনিট পর রিসেট",
+        onBack = onBack
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!canWork) {
+                item {
+                    PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
+                }
+            }
+
+            item {
+                FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "এই সেশনের অ্যাড ভিউ: $processedCount / $totalSlots টি",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = FleearnMagentaBright
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "অর্জিত: ${String.format(Locale.US, "%.2f", completedCount * rewardPerLink)} টাকা (${activePlan.displayName} · $poishaInt পয়সা/লিংক)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = if (isCycleBlocked || !canWork) Icons.Filled.Lock else Icons.Outlined.PlayCircle,
+                            contentDescription = null,
+                            tint = if (isCycleBlocked || !canWork) MaterialTheme.colorScheme.error else FleearnMagentaBright,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                    if (isCycleBlocked) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "৫টি অ্যাড দেখা সম্পন্ন হয়েছে — ৪০ মিনিট পর রিসেট হবে: ${remMinutesTotal} মিনিট ${remSecs} সেকেন্ড বাকি।",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            items((0 until totalSlots).toList()) { idx ->
+                val rawLink = adLinks.getOrNull(idx)?.trim().orEmpty()
+                val normalizedLink = when {
+                    rawLink.isBlank() -> ""
+                    rawLink.startsWith("http://", ignoreCase = true) ||
+                        rawLink.startsWith("https://", ignoreCase = true) -> rawLink
+                    else -> "https://$rawLink"
+                }
+                val slotStatus = statuses[idx]
+                val canOpen = canWork && !isCycleBlocked && slotStatus == "PENDING" && normalizedLink.isNotBlank()
+
+                FleearnLuxuryCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ad_slot_card_$idx")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "অ্যাড লিংক #${idx + 1}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val (badgeText, badgeColor) = when (slotStatus) {
+                            "COMPLETED" -> "সম্পন্ন (+$poishaInt পয়সা)" to ProfitGreen
+                            "LOCKED" -> "লকড" to MaterialTheme.colorScheme.error
+                            else -> if (normalizedLink.isBlank()) "লিংক নেই" to MaterialTheme.colorScheme.onSurfaceVariant
+                            else "অপেক্ষমান" to FleearnMagentaBright
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = badgeColor.copy(alpha = 0.15f)
+                        ) {
+                            Text(
+                                text = badgeText,
+                                color = badgeColor,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = when {
+                            slotStatus == "COMPLETED" -> "এই লিংকে ২ মিনিট ঘুরে দেখার জন্য আপনার অ্যাকাউন্টে $poishaInt পয়সা যোগ হয়েছে।"
+                            slotStatus == "LOCKED" -> "২ মিনিট পূর্ণ হওয়ার আগেই ব্যাক করায় কোনো রিওয়ার্ড দেওয়া হয়নি এবং এই সাইকেলের জন্য লিংকটি লকড হয়েছে।"
+                            normalizedLink.isBlank() -> "অ্যাডমিন প্যানেল থেকে #${idx + 1} লিংক এখনো যুক্ত করা হয়নি।"
+                            else -> "এই লিংকে ক্লিক করে দুই মিনিট ঘুরাঘুরি করুন তাহলে আপনার একাউন্টে $poishaInt পয়সা এড হবে।"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+                    FleearnPrimaryButton(
+                        text = when {
+                            !canWork -> "প্ল্যান সক্রিয় করুন"
+                            isCycleBlocked && slotStatus == "PENDING" -> "৪০ মিনিট পর রিসেট (${remMinutesTotal}m ${remSecs}s)"
+                            slotStatus == "COMPLETED" -> "সম্পন্ন (+$poishaInt পয়সা)"
+                            slotStatus == "LOCKED" -> "লকড (রিওয়ার্ড নেই)"
+                            normalizedLink.isBlank() -> "লিংক অপেক্ষমান"
+                            else -> "লিংকে ক্লিক করুন"
+                        },
+                        enabled = canOpen,
+                        onClick = {
+                            activeUrl = normalizedLink
+                            activeSlotIndex = idx
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ad_slot_click_$idx")
+                    )
+                }
+            }
+        }
+    }
+
+    val openingIdx = activeSlotIndex
+    if (openingIdx != null && activeUrl.isNotBlank()) {
+        InAppAdBrowserDialog(
+            slotNumber = openingIdx + 1,
+            url = activeUrl,
+            durationSeconds = totalDurationSec,
+            onCompleted = {
+                activeSlotIndex = null
+                onCompleteSlot(openingIdx)
+            },
+            onExitEarly = {
+                activeSlotIndex = null
+                onLockSlotEarly(openingIdx)
+            }
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InAppAdBrowserDialog(
+    slotNumber: Int,
+    url: String,
+    durationSeconds: Int,
+    onCompleted: () -> Unit,
+    onExitEarly: () -> Unit
+) {
+    val context = LocalContext.current
+    var remainingSec by remember(url, slotNumber) { mutableIntStateOf(durationSeconds) }
+    var finished by remember(url, slotNumber) { mutableStateOf(false) }
+    var rendererCrashed by remember(url, slotNumber) { mutableStateOf(false) }
+    var crashRetryCount by remember(url, slotNumber) { mutableIntStateOf(0) }
+    var webReloadKey by remember(url, slotNumber) { mutableIntStateOf(0) }
+    val useSoftwareLayer = remember(crashRetryCount) {
+        crashRetryCount > 0 ||
+            Build.FINGERPRINT.contains("generic", ignoreCase = true) ||
+            Build.FINGERPRINT.contains("emulator", ignoreCase = true) ||
+            Build.MODEL.contains("Emulator", ignoreCase = true) ||
+            Build.MODEL.contains("Android SDK built for", ignoreCase = true) ||
+            Build.HARDWARE.contains("ranchu", ignoreCase = true) ||
+            Build.HARDWARE.contains("goldfish", ignoreCase = true)
+    }
+
+    LaunchedEffect(url, slotNumber) {
+        remainingSec = durationSeconds
+        finished = false
+        while (remainingSec > 0) {
+            delay(1000L)
+            remainingSec -= 1
+        }
+        finished = true
+        onCompleted()
+    }
+
+    val handleBack: () -> Unit = {
+        if (!finished) {
+            onExitEarly()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = handleBack,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = true)
+    ) {
+        BackHandler(onBack = handleBack)
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                Column {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            titleContentColor = MaterialTheme.colorScheme.onBackground,
+                            navigationIconContentColor = MaterialTheme.colorScheme.onBackground
+                        ),
+                        title = {
+                            Column {
+                                Text("অ্যাড ভিজিট #$slotNumber", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "২ মিনিট আগে ব্যাক করলে রিওয়ার্ড বাতিল ও লিংক লক হবে",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = handleBack, modifier = Modifier.minimumInteractiveComponentSize()) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            }
+                        },
+                        actions = {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = FleearnMagenta.copy(alpha = 0.16f),
+                                modifier = Modifier.padding(end = 12.dp)
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "%02d:%02d", remainingSec / 60, remainingSec % 60),
+                                    color = FleearnMagentaBright,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    )
+                    LinearProgressIndicator(
+                        progress = { ((durationSeconds - remainingSec).toFloat() / durationSeconds.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                        color = FleearnMagenta,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        ) { inner ->
+            if (rendererCrashed) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(inner)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.WarningAmber,
+                        contentDescription = null,
+                        tint = FleearnMagenta,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "পেজ রেন্ডারার থেমে গেছে",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "ভিজিট টাইমার চালু আছে। পেজটি রিলোড করুন অথবা এক্সটার্নাল ব্রাউজারে ওপেন করুন।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = {
+                                rendererCrashed = false
+                                webReloadKey += 1
+                            }
+                        ) {
+                            Text("Reload")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                                }
+                            }
+                        ) {
+                            Text("External Browser")
+                        }
+                    }
+                }
+            } else {
+                key(url, slotNumber, webReloadKey) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                if (useSoftwareLayer) {
+                                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                                }
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                                }
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val nextUrl = request?.url?.toString().orEmpty()
+                                        val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                        if (scheme.isNotEmpty() && scheme !in setOf("http", "https", "about", "data", "blob")) {
+                                            runCatching {
+                                                ctx.startActivity(Intent(Intent.ACTION_VIEW, nextUrl.toUri()))
+                                            }
+                                            return true
+                                        }
+                                        return false
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?
+                                    ): Boolean {
+                                        runCatching {
+                                            view?.tag = "RENDERER_GONE"
+                                            view?.webViewClient = WebViewClient()
+                                            (view?.parent as? ViewGroup)?.removeView(view)
+                                            view?.destroy()
+                                        }
+                                        if (crashRetryCount < 1) {
+                                            crashRetryCount += 1
+                                            webReloadKey += 1
+                                        } else {
+                                            rendererCrashed = true
+                                        }
+                                        return true
+                                    }
+                                }
+                                if (url.isNotBlank()) {
+                                    runCatching { loadUrl(url) }
+                                }
+                            }
+                        },
+                        onRelease = { webView ->
+                            if (webView.tag == "RENDERER_GONE") return@AndroidView
+                            runCatching {
+                                webView.webViewClient = WebViewClient()
+                                webView.stopLoading()
+                                webView.loadUrl("about:blank")
+                                webView.clearHistory()
+                                webView.onPause()
+                                webView.removeAllViews()
+                                (webView.parent as? ViewGroup)?.removeView(webView)
+                                webView.destroy()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(inner)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SmmScreen(
+    profile: UserProfile? = null,
+    platforms: List<SmmPlatform>,
+    @Suppress("UNUSED_PARAMETER") claimedEmails: List<SmmClaimedEmail> = emptyList(),
+    isLoading: Boolean,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit,
+    onOpenUrl: (title: String, url: String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onClaimEmail: (platformId: String) -> Unit = {},
+    onSubmitSmm: (platformId: String, entries: List<SmmFieldEntry>) -> Unit
+) {
+    LaunchedEffect(Unit) { onRefresh() }
+    val ext = LocalFleearnColors.current
+    val canWork = FleearnDomainEngine.canPerformWork(profile)
+    var selectedPlatform by remember { mutableStateOf<SmmPlatform?>(null) }
+    var submitCounter by remember { mutableIntStateOf(0) }
+
+    if (selectedPlatform != null) {
+        BackHandler { selectedPlatform = null }
+    }
+
+    SubScreenScaffold(
+        title = "SMM tasks",
+        subtitle = "Complete social media marketing tasks & submit proof",
+        onBack = {
+            if (selectedPlatform != null) selectedPlatform = null else onBack()
+        }
+    ) {
+        if (!canWork) {
+            PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
+            Spacer(Modifier.height(10.dp))
+        }
+        if (selectedPlatform == null) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 118.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (platforms.isEmpty()) {
+                    item {
+                        DashedEmptyStateCard(
+                            icon = Icons.Outlined.Share,
+                            title = "No SMM platforms available yet."
+                        )
+                    }
+                }
+                items(platforms, key = { it.id }) { p ->
+                    val fields = p.credentialFields.ifEmpty { listOf("Credential", "Password") }
+                    val slotText = if (p.totalSlots > 0) "Slots: ${p.remainingSlots}/${p.totalSlots}" else "Unlimited"
+                    FleearnLuxuryCard(
+                        onClick = { selectedPlatform = p },
+                        modifier = Modifier.fillMaxWidth().testTag("smm_platform_${p.id}")
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(formatMoney(p.rewardPriceBdt), color = ext.profitGreen, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            p.instructions,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Boxes: ${fields.joinToString(", ")} · $slotText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FleearnMagentaBright
+                        )
+                    }
+                }
+            }
+        } else {
+            val latestPlatform = platforms.firstOrNull { it.id == selectedPlatform!!.id } ?: selectedPlatform!!
+            val fields = remember(latestPlatform.id) { latestPlatform.credentialFields.ifEmpty { listOf("Credential", "Password") } }
+            val fieldValues = remember(latestPlatform.id, submitCounter) {
+                mutableStateMapOf<String, String>().apply {
+                    fields.forEach { put(it, "") }
+                }
+            }
+            val allFilled = fields.all { fieldValues[it].orEmpty().isNotBlank() }
+            val slotsExhausted = latestPlatform.totalSlots > 0 && latestPlatform.remainingSlots <= 0
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 120.dp)
+            ) {
+                FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(latestPlatform.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(latestPlatform.instructions, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (latestPlatform.totalSlots > 0) {
+                            "Reward: ${formatMoney(latestPlatform.rewardPriceBdt)} · Slots: ${latestPlatform.remainingSlots}/${latestPlatform.totalSlots}"
+                        } else {
+                            "Reward upon approval: ${formatMoney(latestPlatform.rewardPriceBdt)}"
+                        },
+                        color = ext.profitGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (!latestPlatform.tutorialVideoUrl.isNullOrBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { onOpenUrl("${latestPlatform.name} Tutorial", latestPlatform.tutorialVideoUrl) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Outlined.PlayCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Watch Tutorial Video")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                if (slotsExhausted) {
+                    Text(
+                        text = "All slots for this SMM task have been filled.",
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+                fields.forEachIndexed { idx, label ->
+                    FleearnTrackedLabel(label.uppercase())
+                    FleearnDarkInputField(
+                        value = fieldValues[label].orEmpty(),
+                        onValueChange = { fieldValues[label] = it },
+                        placeholder = "Enter $label",
+                        testTag = "smm_box_input_$idx"
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { selectedPlatform = null },
+                        modifier = Modifier.weight(1f).height(52.dp)
+                    ) { Text("Back") }
+                    FleearnPrimaryButton(
+                        text = if (isLoading) "Submitting..." else "Confirm SMM",
+                        enabled = !isLoading && canWork && allFilled && !slotsExhausted,
+                        onClick = {
+                            val entries = fields.map { label ->
+                                SmmFieldEntry(label = label, value = fieldValues[label].orEmpty().trim())
+                            }
+                            onSubmitSmm(latestPlatform.id, entries)
+                            submitCounter++
+                        },
+                        modifier = Modifier.weight(1f),
+                        testTag = "smm_submit_order_btn"
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MobileRechargeScreen(
+    profile: UserProfile?,
+    isLoading: Boolean,
+    onBack: () -> Unit,
+    onSubmitRecharge: (operator: String, number: String, amount: Double) -> Unit
+) {
+    val currency = LocalAppCurrency.current
+    val canWork = FleearnDomainEngine.canPerformWork(profile)
+    var operator by remember { mutableStateOf(TelecomOperator.GRAMEENPHONE) }
+    var number by remember { mutableStateOf("") }
+    var amount by remember { mutableStateOf("") }
+    var showManualNoticeDialog by remember { mutableStateOf(false) }
+    val amountVal = amount.toDoubleOrNull() ?: 0.0
+
+    SubScreenScaffold(
+        title = "Mobile Recharge",
+        subtitle = "Balance ${formatMoney(profile?.balanceBdt ?: 0.0, currency)}",
+        onBack = onBack
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 118.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!canWork) {
+                PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
+            }
+            FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                FleearnTrackedLabel("SELECT OPERATOR")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TelecomOperator.entries.forEach { op ->
+                        FilterChip(
+                            selected = operator == op,
+                            onClick = { operator = op },
+                            label = { Text(op.displayName) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                FleearnTrackedLabel("MOBILE NUMBER")
+                FleearnDarkInputField(
+                    value = number,
+                    onValueChange = { number = it.filter(Char::isDigit) },
+                    placeholder = "01XXXXXXXXX",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    testTag = "recharge_number_input"
+                )
+                Spacer(Modifier.height(14.dp))
+                FleearnTrackedLabel("AMOUNT (${currency.code})")
+                FleearnDarkInputField(
+                    value = amount,
+                    onValueChange = { amount = it.filter(Char::isDigit) },
+                    placeholder = "Minimum 10",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    testTag = "recharge_amount_input"
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(20, 50, 100, 200).forEach { preset ->
+                        FilterChip(
+                            selected = amount == preset.toString(),
+                            onClick = { amount = preset.toString() },
+                            label = { Text("$preset") }
+                        )
+                    }
+                }
+                if (amountVal > (profile?.balanceBdt ?: 0.0)) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Insufficient balance.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(16.dp))
+                FleearnPrimaryButton(
+                    text = if (isLoading) "Processing..." else "Recharge Now",
+                    enabled = !isLoading && canWork && number.length >= 10 && amountVal >= 10.0 && (profile?.balanceBdt ?: 0.0) >= amountVal,
+                    onClick = { showManualNoticeDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "recharge_submit_btn"
+                )
+            }
+        }
+    }
+
+    if (showManualNoticeDialog) {
+        ManualProcessingNoticeDialog(
+            title = "রিচার্জ ম্যানুয়াল প্রসেসিং",
+            message = "আমাদের মোবাইল রিচার্জ সার্ভিস ম্যানুয়ালি প্রসেস করা হয়। আপনার রিচার্জ সম্পন্ন হতে ১ থেকে ৩৬ ঘণ্টা সময় লাগতে পারে।",
+            onConfirm = {
+                showManualNoticeDialog = false
+                onSubmitRecharge(operator.displayName, number.trim(), amountVal)
+            },
+            onDismiss = { showManualNoticeDialog = false }
+        )
+    }
+}
+
+@Composable
+fun DriveOffersScreen(
+    profile: UserProfile?,
+    driveOffers: List<DriveOffer>,
+    isLoading: Boolean,
+    onBack: () -> Unit,
+    onBuyDriveOffer: (operator: String, number: String, priceBdt: Double, driveOfferId: String) -> Unit
+) {
+    val currency = LocalAppCurrency.current
+    val ext = LocalFleearnColors.current
+    val canWork = FleearnDomainEngine.canPerformWork(profile)
+    var operator by remember { mutableStateOf(TelecomOperator.GRAMEENPHONE) }
+    var selectedOffer by remember { mutableStateOf<DriveOffer?>(null) }
+    var number by remember { mutableStateOf("") }
+    var showManualNoticeDialog by remember { mutableStateOf(false) }
+
+    val filtered = remember(driveOffers, operator) {
+        driveOffers.filter { it.operatorName.equals(operator.displayName, ignoreCase = true) || it.operatorName.equals("ALL", ignoreCase = true) }
+    }
+
+    SubScreenScaffold(
+        title = "Drive Offers",
+        subtitle = "Balance ${formatMoney(profile?.balanceBdt ?: 0.0, currency)}",
+        onBack = onBack
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 118.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!canWork) {
+                PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TelecomOperator.entries.forEach { op ->
+                    FilterChip(
+                        selected = operator == op,
+                        onClick = { operator = op; selectedOffer = null },
+                        label = { Text(op.displayName) }
+                    )
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                DashedEmptyStateCard(
+                    icon = Icons.Outlined.SimCard,
+                    title = "No Drive Offers for ${operator.displayName}",
+                    subtitle = "Admin-configured offers for this operator will appear here."
+                )
+            } else {
+                filtered.forEach { offer ->
+                    val isSelected = selectedOffer?.id == offer.id
+                    FleearnLuxuryCard(
+                        borderColor = if (isSelected) FleearnMagenta else null,
+                        onClick = { selectedOffer = offer },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(offer.title, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "${offer.dataGb} · ${offer.voiceMinutes} · ${offer.validityDays} days",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(formatMoney(offer.priceBdt, currency), fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "+${formatMoney(offer.commissionProfitBdt, currency)} profit",
+                                    color = ext.profitGreen,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            selectedOffer?.let { offer ->
+                FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                    FleearnTrackedLabel("TARGET MOBILE NUMBER")
+                    FleearnDarkInputField(
+                        value = number,
+                        onValueChange = { number = it.filter(Char::isDigit) },
+                        placeholder = "01XXXXXXXXX",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        testTag = "drive_offer_number_input"
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    FleearnPrimaryButton(
+                        text = if (isLoading) "Buying..." else "Buy ${offer.title} (${formatMoney(offer.priceBdt, currency)})",
+                        enabled = !isLoading && canWork && number.length >= 10 && (profile?.balanceBdt ?: 0.0) >= offer.priceBdt,
+                        onClick = { showManualNoticeDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "drive_offer_buy_btn"
+                    )
+                }
+            }
+        }
+    }
+
+    val pendingOffer = selectedOffer
+    if (showManualNoticeDialog && pendingOffer != null) {
+        ManualProcessingNoticeDialog(
+            title = "ড্রাইভ অফার ম্যানুয়াল প্রসেসিং",
+            message = "আমাদের ড্রাইভ অফার সার্ভিস ম্যানুয়ালি প্রসেস করা হয়। অফার চালু হতে ১ থেকে ৩৬ ঘণ্টা সময় লাগতে পারে।",
+            onConfirm = {
+                showManualNoticeDialog = false
+                onBuyDriveOffer(operator.displayName, number.trim(), pendingOffer.priceBdt, pendingOffer.id)
+            },
+            onDismiss = { showManualNoticeDialog = false }
+        )
+    }
+}
+
+@Composable
+fun GameTopUpScreen(
+    profile: UserProfile?,
+    packages: List<TopUpPackage>,
+    isLoading: Boolean,
+    onBack: () -> Unit,
+    onSubmitTopUp: (game: String, pkgId: String, playerUid: String) -> Unit
+) {
+    val currency = LocalAppCurrency.current
+    val ext = LocalFleearnColors.current
+    val canWork = FleearnDomainEngine.canPerformWork(profile)
+    var selectedGame by remember { mutableStateOf("Free Fire") }
+    var selectedPkg by remember { mutableStateOf<TopUpPackage?>(null) }
+    var playerUid by remember { mutableStateOf("") }
+    var showManualNoticeDialog by remember { mutableStateOf(false) }
+
+    val availablePacks = remember(packages, selectedGame) {
+        packages.filter { it.gameName.contains(selectedGame, ignoreCase = true) }
+    }
+
+    SubScreenScaffold(
+        title = "Game TopUp",
+        subtitle = "Balance ${formatMoney(profile?.balanceBdt ?: 0.0, currency)}",
+        onBack = onBack
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 118.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!canWork) {
+                PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(selected = selectedGame == "Free Fire", onClick = { selectedGame = "Free Fire"; selectedPkg = null }, label = { Text("Free Fire") })
+                FilterChip(selected = false, onClick = {}, enabled = false, label = { Text("PUBG (Closed)") })
+                FilterChip(selected = false, onClick = {}, enabled = false, label = { Text("Blood Strike (Closed)") })
+            }
+
+            if (availablePacks.isEmpty()) {
+                DashedEmptyStateCard(
+                    icon = Icons.Outlined.SportsEsports,
+                    title = "No packages configured for $selectedGame"
+                )
+            } else {
+                availablePacks.forEach { pkg ->
+                    val isSelected = selectedPkg?.id == pkg.id
+                    FleearnLuxuryCard(
+                        borderColor = if (isSelected) FleearnMagenta else null,
+                        onClick = { selectedPkg = pkg },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(pkg.diamondsLabel, fontWeight = FontWeight.Bold)
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(formatMoney(pkg.priceBdt, currency), fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Cashback ${formatMoney(pkg.cashbackBdt, currency)}",
+                                    color = ext.profitGreen,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                FleearnTrackedLabel("$selectedGame PLAYER UID")
+                FleearnDarkInputField(
+                    value = playerUid,
+                    onValueChange = { playerUid = it },
+                    placeholder = "Enter Player UID",
+                    testTag = "topup_player_uid_input"
+                )
+                Spacer(Modifier.height(14.dp))
+                FleearnPrimaryButton(
+                    text = if (isLoading) "Submitting..." else "Confirm TopUp",
+                    enabled = !isLoading && canWork && selectedPkg != null && playerUid.isNotBlank() && (profile?.balanceBdt ?: 0.0) >= (selectedPkg?.priceBdt ?: 0.0),
+                    onClick = { showManualNoticeDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "topup_submit_btn"
+                )
+            }
+        }
+    }
+
+    val pendingPkg = selectedPkg
+    if (showManualNoticeDialog && pendingPkg != null) {
+        ManualProcessingNoticeDialog(
+            title = "টপআপ ম্যানুয়াল প্রসেসিং",
+            message = "আমাদের গেম টপআপ সার্ভিস ম্যানুয়ালি প্রসেস করা হয়। আপনার ডায়মন্ড ডেলিভারি হতে ১ থেকে ৩৬ ঘণ্টা সময় লাগতে পারে।",
+            onConfirm = {
+                showManualNoticeDialog = false
+                onSubmitTopUp(selectedGame, pendingPkg.id, playerUid.trim())
+            },
+            onDismiss = { showManualNoticeDialog = false }
+        )
+    }
+}
+
+@Composable
+fun FeedScreen(
+    feedPosts: List<FeedPost>,
+    onOpenUrl: (title: String, url: String) -> Unit,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit
+) {
+    LaunchedEffect(Unit) { onRefresh() }
+    SubScreenScaffold(
+        title = "Feed",
+        subtitle = "Official photos, videos & community updates",
+        onBack = onBack
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 118.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (feedPosts.isEmpty()) {
+                item {
+                    DashedEmptyStateCard(
+                        icon = Icons.Outlined.DynamicFeed,
+                        title = "No feed posts yet.",
+                        subtitle = "Admin announcements, tutorials, and media updates appear here."
+                    )
+                }
+            }
+            items(feedPosts, key = { it.id }) { post ->
+                FleearnLuxuryCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("feed_post_card_${post.id}")
+                ) {
+                    Text(post.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (post.authorName.isNotBlank() || post.createdAtIso.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = listOfNotNull(
+                                post.authorName.takeIf { it.isNotBlank() },
+                                post.createdAtIso.take(10).takeIf { it.isNotBlank() }
+                            ).joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FleearnMagentaBright
+                        )
+                    }
+                    if (!post.mediaUrl.isNullOrBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        if (post.mediaType.equals("PHOTO", ignoreCase = true) || post.mediaType.equals("IMAGE", ignoreCase = true)) {
+                            AsyncImage(
+                                model = post.mediaUrl,
+                                contentDescription = post.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(190.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                            )
+                        } else if (post.mediaType.equals("VIDEO", ignoreCase = true)) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = LocalFleearnColors.current.softAccentBg,
+                                border = BorderStroke(1.dp, LocalFleearnColors.current.glassBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenUrl(post.title, post.mediaUrl) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(14.dp)
+                                ) {
+                                    Icon(Icons.Filled.PlayCircleFilled, contentDescription = "Watch Video", tint = FleearnMagentaBright, modifier = Modifier.size(34.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Watch Video", fontWeight = FontWeight.Bold)
+                                        Text(post.mediaUrl, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (post.body.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(post.body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PostJobHubScreen(
+    profile: UserProfile?,
+    categories: List<JobCategory>,
+    postedJobs: UserPostedJobsResponse?,
+    isLoading: Boolean,
+    onLoadPostedJobs: () -> Unit,
+    onCreateMicroJob: (title: String, desc: String, catId: String, thumbs: List<Uri>, price: Double, slots: Int, regionType: String, proofFields: List<MicroJobProofField>) -> Unit,
+    onReviewSubmission: (submissionId: String, status: String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    LaunchedEffect(Unit) { onLoadPostedJobs() }
+    val ext = LocalFleearnColors.current
+    val currency = LocalAppCurrency.current
+    val canWork = FleearnDomainEngine.canPerformWork(profile)
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Post Job, 1 = Submissions
+    var showCreateDialog by remember { mutableStateOf(false) }
+
+    val myJobs = postedJobs?.myJobs.orEmpty()
+    val submissions = postedJobs?.submissions.orEmpty()
+
+    SubScreenScaffold(
+        title = "Post job",
+        subtitle = "Create micro jobs (+10% fee) & review worker proofs",
+        onBack = onBack
+    ) {
+        if (!canWork) {
+            PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
+            Spacer(Modifier.height(10.dp))
+        }
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            tonalElevation = 0.dp,
+            border = BorderStroke(1.dp, ext.glassBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(modifier = Modifier.fillMaxWidth().padding(4.dp)) {
+                listOf("My Jobs (${myJobs.size})", "Submissions (${submissions.size})").forEachIndexed { idx, label ->
+                    val selected = selectedTab == idx
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (selected) ext.segmentedActivePill else Color.Transparent,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable {
+                                selectedTab = idx
+                                onLoadPostedJobs()
+                            }
+                    ) {
+                        Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        FleearnPrimaryButton(
+            text = "Post New Micro Job (+10% Fee)",
+            enabled = !isLoading && canWork,
+            icon = Icons.Outlined.Add,
+            onClick = { showCreateDialog = true },
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "post_job_hub_create_btn"
+        )
+        Spacer(Modifier.height(12.dp))
+
+        if (selectedTab == 0) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 118.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (myJobs.isEmpty()) {
+                    item {
+                        DashedEmptyStateCard(
+                            icon = Icons.Outlined.WorkOutline,
+                            title = "No jobs posted yet",
+                            subtitle = "Tap above to publish a micro job for workers."
+                        )
+                    }
+                }
+                items(myJobs, key = { it.id }) { job ->
+                    FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(job.title, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(job.status, color = FleearnMagentaBright, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${job.categoryName} · ${job.regionType} · ${formatMoney(job.pricePerSlotBdt, currency)}/slot · ${job.remainingSlots}/${job.totalSlots} left",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 118.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (submissions.isEmpty()) {
+                    item {
+                        DashedEmptyStateCard(
+                            icon = Icons.Outlined.FactCheck,
+                            title = "No worker submissions yet"
+                        )
+                    }
+                }
+                items(submissions, key = { it.id }) { sub ->
+                    FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(sub.jobTitle.ifBlank { sub.jobId }, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(sub.status, color = if (sub.status == "APPROVED") ext.profitGreen else FleearnMagentaBright, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("Worker: ${sub.workerName.ifBlank { sub.workerUid }} (${sub.workerUid}) · Reward: ${formatMoney(sub.rewardBdt, currency)}", style = MaterialTheme.typography.bodySmall)
+                        if (sub.proofEntries.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            sub.proofEntries.forEach { entry ->
+                                if (entry.isMedia && entry.value.startsWith("http")) {
+                                    TextButton(onClick = { onOpenUrl(entry.value) }) {
+                                        Text("${entry.label}: Open Proof Media")
+                                    }
+                                } else {
+                                    Text("${entry.label}: ${entry.value}", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        } else if (sub.proofText.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(sub.proofText, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!sub.proofMediaUrl.isNullOrBlank()) {
+                            TextButton(onClick = { onOpenUrl(sub.proofMediaUrl) }) {
+                                Text("Open Attached Screenshot")
+                            }
+                        }
+                        if (sub.status == "PENDING") {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { onReviewSubmission(sub.id, "REJECTED") },
+                                    enabled = !isLoading,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Text("Reject", color = MaterialTheme.colorScheme.error)
+                                }
+                                FleearnPrimaryButton(
+                                    text = "Approve",
+                                    enabled = !isLoading,
+                                    onClick = { onReviewSubmission(sub.id, "APPROVED") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        CreateMicroJobDialog(
+            categories = categories,
+            balanceBdt = profile?.balanceBdt ?: 0.0,
+            isLoading = isLoading,
+            onDismiss = { showCreateDialog = false },
+            onConfirm = { title, desc, catId, thumbs, price, slots, regionType, proofFields ->
+                showCreateDialog = false
+                onCreateMicroJob(title, desc, catId, thumbs, price, slots, regionType, proofFields)
+            }
+        )
+    }
+}

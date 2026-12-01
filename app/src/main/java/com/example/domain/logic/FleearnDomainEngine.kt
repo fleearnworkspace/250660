@@ -1,0 +1,292 @@
+package com.example.domain.logic
+
+import com.example.domain.model.PlanTier
+import com.example.domain.model.UserProfile
+import com.example.domain.model.UserRole
+import kotlin.math.ceil
+
+enum class AdminFunction {
+    VIEW_USERS,
+    EDIT_USER_PROFILE,
+    CHANGE_UID,
+    CHANGE_BALANCE,
+    CHANGE_MEMBERSHIP_PLAN,
+    BAN_ACCOUNT,
+    UNBAN_ACCOUNT,
+    DELETE_ACCOUNT,
+    VIEW_TRANSACTIONS,
+    APPROVE_DEPOSITS_MANUALLY,
+    MANAGE_WITHDRAWALS,
+    EDIT_PAYMENT_API,
+    APPROVE_MICRO_JOBS,
+    REJECT_MICRO_JOBS,
+    APPROVE_JOB_SUBMISSIONS,
+    MANAGE_ADVERTISEMENTS,
+    APPROVE_PRODUCTS,
+    MANAGE_PRODUCT_ORDERS,
+    PROCESS_RECHARGE,
+    PROCESS_GAME_TOPUPS,
+    VIEW_REFERRALS,
+    CHANGE_REFERRAL_RATES,
+    VIEW_SUPPORT_TICKETS,
+    REPLY_SUPPORT_TICKETS,
+    VIEW_REPORTS,
+    RESOLVE_REPORTS,
+    PERMANENTLY_BAN_REPORTED_USERS,
+    VIEW_FEEDBACK,
+    MANAGE_APP_SETTINGS,
+    MANAGE_MEMBERSHIP_PLANS,
+    MANAGE_COMPANY_PROFIT_SETTINGS,
+    MANAGE_STAFF_ACCOUNTS,
+    VIEW_FULL_AUDIT_LOGS,
+    VIEW_LIMITED_AUDIT_LOGS,
+    MANAGE_SECURITY_SETTINGS,
+    EDIT_CONTENT_MARKETPLACE,
+    EDIT_SERVICES_AND_RATES,
+    MANAGE_NOTICES,
+    CREATE_SMM,
+    MANAGE_FEED,
+    MANAGE_AUDIO,
+    MANAGE_WITHDRAW_BANKS,
+    MANAGE_APP_UPDATES
+}
+
+object FleearnDomainEngine {
+
+    const val PRIMARY_ADMIN_UID = "2506602591"
+    const val AUTO_APPROVE_SUBMISSION_MS = 30L * 3600L * 1000L
+    const val AUTO_REFUND_RESELL_ORDER_MS = 5L * 86_400_000L
+    const val SEND_MONEY_FEE_BDT = 10.0
+    const val JOB_POST_FEE_RATE = 0.10
+    const val PRODUCT_POST_FEE_RATE = 0.10
+    const val TEAM_CREATE_FEE_BDT = 1500.0
+    const val PRODUCT_POST_FEE_BDT = 25.0
+    const val TYPING_JOB_MIN_WORDS = 300
+    const val TYPING_JOB_REWARD_BDT = 0.50
+    const val SMM_PLACEMENT_FEE_BDT = 20.0
+    const val SMM_EMAIL_PRICE_BDT = 0.0
+    const val AD_VIEW_REWARD_BDT = 0.10
+    const val AD_VIEW_DURATION_SECONDS = 120
+    const val AD_VIEW_DAILY_LIMIT = 5
+    const val AD_VIEW_COOLDOWN_MINUTES = 40
+    const val AD_VIEW_COOLDOWN_MS = 40L * 60L * 1000L
+    const val PLAN_VALIDITY_DAYS = 30
+    const val PLAN_GRACE_CANCEL_DAYS = 30
+
+    const val REFERRAL_GEN_1_BDT = 100.0
+    const val REFERRAL_GEN_2_BDT = 30.0
+    const val REFERRAL_GEN_3_BDT = 20.0
+
+    const val TARGET_DAILY_COUNT = 5
+    const val TARGET_DAILY_BONUS_BDT = 100.0
+    const val TARGET_WEEKLY_COUNT = 20
+    const val TARGET_WEEKLY_BONUS_BDT = 250.0
+    const val TARGET_MONTHLY_COUNT = 50
+    const val TARGET_MONTHLY_BONUS_BDT = 500.0
+    const val TARGET_YEARLY_COUNT = 500
+    const val TARGET_YEARLY_BONUS_BDT = 1000.0
+    const val STREAK_BONUS_DAYS = 500
+    const val STREAK_BONUS_BDT = 1000.0
+
+    val SECURITY_QUESTIONS = listOf(
+        1 to "What is your favorite food?",
+        2 to "What is your favorite color?",
+        3 to "What was your childhood nickname?",
+        4 to "Enter a 4-digit personal security code?",
+        5 to "What is your pet's name?",
+        6 to "What is your home district name?"
+    )
+
+    fun canPerformWork(user: UserProfile?): Boolean {
+        if (user == null) return false
+        if (user.role != UserRole.USER) return true
+        return user.activePlan != PlanTier.NONE && !user.planExpired
+    }
+
+    fun quizCooldownMsForPlan(plan: PlanTier, planExpired: Boolean = false): Long = when {
+        planExpired || plan == PlanTier.NONE -> 24L * 3600L * 1000L
+        plan == PlanTier.BASIC -> 24L * 3600L * 1000L
+        plan == PlanTier.STANDARD -> 12L * 3600L * 1000L
+        plan == PlanTier.PREMIUM -> 8L * 3600L * 1000L
+        else -> 24L * 3600L * 1000L
+    }
+
+    fun adRewardForPlan(plan: PlanTier, planExpired: Boolean = false): Double =
+        if (planExpired) 0.0 else plan.adViewRewardBdt
+
+    /**
+     * Exact 10-digit UID generator.
+     */
+    fun generateUid(serialNumber: Int, mobileNumber: String): String {
+        val digitsOnly = mobileNumber.filter { it.isDigit() }
+        val uid = if (digitsOnly.length > 10) {
+            digitsOnly.drop(1).take(10)
+        } else {
+            digitsOnly.padStart(10, '0')
+        }
+        return uid.padStart(10, '0')
+    }
+
+    fun maskUidLast4(uid: String): String {
+        val clean = uid.trim()
+        if (clean.length <= 4) return "••••"
+        return clean.dropLast(4) + "••••"
+    }
+
+    /**
+     * Reselling product placement fee: 10% of admin price.
+     */
+    fun calculateProductPlacementFee(adminPriceBdt: Double): Double {
+        return (adminPriceBdt.coerceAtLeast(0.0) * PRODUCT_POST_FEE_RATE)
+    }
+
+    /**
+     * Legacy alias routed to 10% placement fee.
+     */
+    fun calculateResellPlacementFee(priceBdt: Double): Double {
+        return calculateProductPlacementFee(priceBdt)
+    }
+
+    fun applyPromoDiscount(basePriceBdt: Double, discountBdt: Double): Double {
+        return (basePriceBdt - discountBdt.coerceAtLeast(0.0)).coerceAtLeast(0.0)
+    }
+
+    /**
+     * Exact Withdrawal Fee Calculator:
+     * - 100 to 1000 BDT => 20 BDT extra charge
+     * - 1001 to 1999 BDT => 30 BDT extra charge
+     * - >= 2000 BDT => 30 BDT per 1,000 BDT (e.g. 2000 -> 60 BDT, 3000 -> 90 BDT)
+     */
+    fun calculateWithdrawalCharge(amountBdt: Double): Double {
+        if (amountBdt <= 0.0) return 0.0
+        return when {
+            amountBdt <= 1000.0 -> 20.0
+            amountBdt < 2000.0 -> 30.0
+            else -> ceil(amountBdt / 1000.0) * 30.0
+        }
+    }
+
+    fun validateWithdrawal(
+        amountBdt: Double,
+        plan: PlanTier,
+        monthlyWithdrawsUsed: Int,
+        balanceBdt: Double,
+        planExpired: Boolean = false
+    ): String? {
+        if (plan == PlanTier.NONE) {
+            return "Please activate a membership plan before withdrawing."
+        }
+        if (planExpired) {
+            return "Your membership plan has expired. Please renew your plan before withdrawing."
+        }
+        if (amountBdt < plan.minWithdrawBdt) {
+            return "Minimum withdrawal for ${plan.displayName} is ${plan.minWithdrawBdt.toInt()} BDT."
+        }
+        if (amountBdt > plan.maxWithdrawBdt) {
+            return "Maximum withdrawal for ${plan.displayName} is ${plan.maxWithdrawBdt.toInt()} BDT."
+        }
+        val limit = plan.monthlyWithdrawLimit
+        if (limit != null && monthlyWithdrawsUsed >= limit) {
+            return "Monthly withdrawal limit ($limit) reached for ${plan.displayName}."
+        }
+        val charge = calculateWithdrawalCharge(amountBdt)
+        if (balanceBdt < amountBdt + charge) {
+            return "Insufficient balance. Required: ${(amountBdt + charge)} BDT (includes $charge BDT charge)."
+        }
+        return null
+    }
+
+    fun calculateMicroJobTotalWithFee(pricePerSlot: Double, slots: Int): Pair<Double, Double> {
+        val baseBudget = (pricePerSlot * slots).coerceAtLeast(0.0)
+        val fee = baseBudget * JOB_POST_FEE_RATE
+        return baseBudget to fee
+    }
+
+    fun countWords(text: String): Int =
+        text.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+
+    /**
+     * Heuristic anti-AI / quality check for 300-word Typing Job before Admin review.
+     */
+    fun validateTypingArticle(text: String): String? {
+        val words = countWords(text)
+        if (words < TYPING_JOB_MIN_WORDS) {
+            return "Article must contain at least $TYPING_JOB_MIN_WORDS words (currently $words)."
+        }
+        val lower = text.lowercase()
+        val aiMarkers = listOf("as an ai", "in conclusion, it is important to note", "delve into the tapestry")
+        if (aiMarkers.any { lower.contains(it) }) {
+            return "AI-generated phrasing detected. Please write original human content."
+        }
+        val uniqueRatio = text.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }.toSet().size.toDouble() / words
+        if (uniqueRatio < 0.25) {
+            return "Text appears repetitive. Please write natural original prose."
+        }
+        return null
+    }
+
+    fun verifyRobotCaptcha(sumAnswer: String, diffAnswer: String): Boolean {
+        return sumAnswer.trim() == "99" && diffAnswer.trim() == "7"
+    }
+
+    /**
+     * Granular RBAC enforcement across SUPER_ADMIN, ADMIN, and per-moderator custom permissions.
+     */
+    fun hasPermission(
+        role: UserRole,
+        function: AdminFunction,
+        customPermissions: List<AdminFunction> = emptyList()
+    ): Boolean {
+        if (role == UserRole.SUPER_ADMIN) return true
+        if (role == UserRole.MODERATOR) return function in customPermissions
+        if (role != UserRole.ADMIN) return false
+        if (customPermissions.isNotEmpty()) return function in customPermissions
+
+        return when (function) {
+            AdminFunction.VIEW_USERS,
+            AdminFunction.CHANGE_UID,
+            AdminFunction.VIEW_TRANSACTIONS,
+            AdminFunction.APPROVE_MICRO_JOBS,
+            AdminFunction.REJECT_MICRO_JOBS,
+            AdminFunction.APPROVE_JOB_SUBMISSIONS,
+            AdminFunction.MANAGE_ADVERTISEMENTS,
+            AdminFunction.APPROVE_PRODUCTS,
+            AdminFunction.MANAGE_PRODUCT_ORDERS,
+            AdminFunction.PROCESS_RECHARGE,
+            AdminFunction.PROCESS_GAME_TOPUPS,
+            AdminFunction.VIEW_REFERRALS,
+            AdminFunction.VIEW_SUPPORT_TICKETS,
+            AdminFunction.REPLY_SUPPORT_TICKETS,
+            AdminFunction.VIEW_REPORTS,
+            AdminFunction.RESOLVE_REPORTS,
+            AdminFunction.VIEW_FEEDBACK,
+            AdminFunction.VIEW_LIMITED_AUDIT_LOGS -> true
+
+            AdminFunction.EDIT_USER_PROFILE,
+            AdminFunction.CHANGE_BALANCE,
+            AdminFunction.CHANGE_MEMBERSHIP_PLAN,
+            AdminFunction.BAN_ACCOUNT,
+            AdminFunction.UNBAN_ACCOUNT,
+            AdminFunction.DELETE_ACCOUNT,
+            AdminFunction.APPROVE_DEPOSITS_MANUALLY,
+            AdminFunction.MANAGE_WITHDRAWALS,
+            AdminFunction.EDIT_PAYMENT_API,
+            AdminFunction.CHANGE_REFERRAL_RATES,
+            AdminFunction.PERMANENTLY_BAN_REPORTED_USERS,
+            AdminFunction.MANAGE_APP_SETTINGS,
+            AdminFunction.MANAGE_MEMBERSHIP_PLANS,
+            AdminFunction.MANAGE_COMPANY_PROFIT_SETTINGS,
+            AdminFunction.MANAGE_STAFF_ACCOUNTS,
+            AdminFunction.VIEW_FULL_AUDIT_LOGS,
+            AdminFunction.MANAGE_SECURITY_SETTINGS,
+            AdminFunction.EDIT_CONTENT_MARKETPLACE,
+            AdminFunction.EDIT_SERVICES_AND_RATES,
+            AdminFunction.MANAGE_NOTICES,
+            AdminFunction.CREATE_SMM,
+            AdminFunction.MANAGE_FEED,
+            AdminFunction.MANAGE_AUDIO,
+            AdminFunction.MANAGE_WITHDRAW_BANKS,
+            AdminFunction.MANAGE_APP_UPDATES -> false
+        }
+    }
+}

@@ -1,0 +1,4300 @@
+/**
+ * Fleearn Production Cloudflare Worker Backend
+ * Connects Cloudflare D1 (fleearn-db), R2 (fleearn-media),
+ * Cloudflare Calls Serverless SFU, E2E Relay, and Nagorik Pay Automatic Deposit.
+ */
+
+const PLAN_CONFIG = {
+  NONE: { price: 0, renew: 0, minWithdraw: 0, maxWithdraw: 0, monthlyLimit: 0, quizHours: 0, adReward: 0, badge: false },
+  BASIC: { price: 300, renew: 50, minWithdraw: 400, maxWithdraw: 3000, monthlyLimit: 4, quizHours: 24, adReward: 0.10, badge: false },
+  STANDARD: { price: 500, renew: 100, minWithdraw: 300, maxWithdraw: 5000, monthlyLimit: 8, quizHours: 12, adReward: 0.15, badge: true },
+  PREMIUM: { price: 1000, renew: 200, minWithdraw: 200, maxWithdraw: 10000, monthlyLimit: null, quizHours: 8, adReward: 0.20, badge: true },
+};
+
+const ALL_ADMIN_FUNCTIONS = [
+  "VIEW_USERS", "EDIT_USER_PROFILE", "CHANGE_UID", "CHANGE_BALANCE", "CHANGE_MEMBERSHIP_PLAN",
+  "BAN_ACCOUNT", "UNBAN_ACCOUNT", "DELETE_ACCOUNT", "VIEW_TRANSACTIONS", "APPROVE_DEPOSITS_MANUALLY",
+  "MANAGE_WITHDRAWALS", "EDIT_PAYMENT_API", "APPROVE_MICRO_JOBS", "REJECT_MICRO_JOBS",
+  "APPROVE_JOB_SUBMISSIONS", "MANAGE_ADVERTISEMENTS", "APPROVE_PRODUCTS", "MANAGE_PRODUCT_ORDERS",
+  "PROCESS_RECHARGE", "PROCESS_GAME_TOPUPS", "VIEW_REFERRALS", "CHANGE_REFERRAL_RATES",
+  "VIEW_SUPPORT_TICKETS", "REPLY_SUPPORT_TICKETS", "VIEW_REPORTS", "RESOLVE_REPORTS",
+  "PERMANENTLY_BAN_REPORTED_USERS", "VIEW_FEEDBACK", "MANAGE_APP_SETTINGS", "MANAGE_MEMBERSHIP_PLANS",
+  "MANAGE_COMPANY_PROFIT_SETTINGS", "MANAGE_STAFF_ACCOUNTS", "VIEW_FULL_AUDIT_LOGS",
+  "VIEW_LIMITED_AUDIT_LOGS", "MANAGE_SECURITY_SETTINGS", "EDIT_CONTENT_MARKETPLACE",
+  "EDIT_SERVICES_AND_RATES", "MANAGE_NOTICES", "CREATE_SMM",
+  "MANAGE_FEED", "MANAGE_AUDIO", "MANAGE_WITHDRAW_BANKS", "MANAGE_APP_UPDATES"
+];
+
+const DEFAULT_ADMIN_FUNCTIONS = new Set([
+  "VIEW_USERS", "CHANGE_UID", "VIEW_TRANSACTIONS", "APPROVE_MICRO_JOBS", "REJECT_MICRO_JOBS",
+  "APPROVE_JOB_SUBMISSIONS", "MANAGE_ADVERTISEMENTS", "APPROVE_PRODUCTS", "MANAGE_PRODUCT_ORDERS",
+  "PROCESS_RECHARGE", "PROCESS_GAME_TOPUPS", "VIEW_REFERRALS", "VIEW_SUPPORT_TICKETS",
+  "REPLY_SUPPORT_TICKETS", "VIEW_REPORTS", "RESOLVE_REPORTS", "VIEW_FEEDBACK", "VIEW_LIMITED_AUDIT_LOGS"
+]);
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const method = request.method.toUpperCase();
+
+    if (method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders() });
+    }
+
+    try {
+      if (env.DB) {
+        await ensureAllTables(env);
+      }
+
+      // Public health & R2 media fallback GET
+      if (method === "GET" && path === "/") {
+        return json({ success: true, message: "Fleearn Worker API Online", data: { d1: true, r2: true, sfu: true } });
+      }
+
+      if (method === "GET" && path.startsWith("/api/v1/media/file/")) {
+        const key = decodeURIComponent(path.replace("/api/v1/media/file/", ""));
+        if (!key || key.includes("..")) return json({ success: false, message: "Invalid media key" }, 400);
+        const obj = await env.FLEEARN_MEDIA.get(key);
+        if (!obj) return new Response("Not Found", { status: 404 });
+        const headers = new Headers();
+        obj.writeHttpMetadata(headers);
+        headers.set("etag", obj.httpEtag);
+        headers.set("Cache-Control", "public, max-age=31536000");
+        headers.set("Access-Control-Allow-Origin", "*");
+        return new Response(obj.body, { headers });
+      }
+
+      // Nagorik Pay automated server-to-server webhook
+      if (method === "POST" && path === "/api/v1/wallet/deposit/webhook") {
+        return await handleNagorikWebhook(request, env);
+      }
+
+      // --- System Health & One-Time Super Admin Bootstrap ---
+      if (method === "GET" && path === "/api/v1/system/bootstrap-status") return await handleBootstrapStatus(env);
+      if (method === "POST" && path === "/api/v1/auth/bootstrap-super-admin") return await handleBootstrapSuperAdmin(request, env);
+
+      // --- Public Auth & Teams ---
+      if (method === "POST" && path === "/api/v1/auth/login") return await handleLogin(request, env);
+      if (method === "POST" && path === "/api/v1/auth/register/user") return await handleRegisterUser(request, env);
+      if (method === "POST" && path === "/api/v1/auth/register/publisher") return await handleRegisterPublisher(request, env);
+      if (method === "POST" && path === "/api/v1/auth/reset-pin") return await handleResetPin(request, env);
+      if (method === "GET" && path === "/api/v1/teams/public") return await handlePublicTeams(env);
+      if (method === "GET" && path === "/api/v1/public/website-cms") return await handleGetWebsiteCms(env);
+      if (method === "POST" && path === "/api/v1/admin/totp/setup") return await handleGetTotpSetup(url, env);
+      if (method === "POST" && path === "/api/v1/admin/totp/verify") return await handleVerifyTotpSetup(request, env);
+
+      // --- R2 Media Presign & Direct Binary Upload (Signup folders allowed without JWT) ---
+      if (method === "POST" && path === "/api/v1/media/presign") {
+        const body = await readJson(request);
+        const folder = sanitizeSegment(body.folder || "uploads");
+        const isSignupFolder = folder === "avatars" || folder === "organizations";
+        if (!isSignupFolder) {
+          const authCheck = await requireAuth(request, env);
+          if (authCheck.error) return authCheck.error;
+        }
+        const fileName = sanitizeFileName(body.fileName || `${crypto.randomUUID()}.bin`);
+        const key = `${folder}/${fileName}`;
+        const uploadUrl = `${url.origin}/api/v1/media/upload/${encodeURIComponent(folder)}/${encodeURIComponent(fileName)}`;
+        const publicBase = (env.R2_PUBLIC_URL || `${url.origin}/api/v1/media/file`).replace(/\/+$/, "");
+        const publicUrl = `${publicBase}/${key}`;
+        return json({ success: true, data: { uploadUrl, publicUrl } });
+      }
+
+      if (method === "PUT" && path.startsWith("/api/v1/media/upload/")) {
+        const rest = path.replace("/api/v1/media/upload/", "").split("/");
+        if (rest.length !== 2) return json({ success: false, message: "Invalid upload path" }, 400);
+        const folder = sanitizeSegment(decodeURIComponent(rest[0]));
+        const isSignupFolder = folder === "avatars" || folder === "organizations";
+        let uploadedBy = "signup";
+        if (!isSignupFolder) {
+          const authCheck = await requireAuth(request, env);
+          if (authCheck.error) return authCheck.error;
+          uploadedBy = authCheck.user.uid;
+        } else {
+          const authHeader = request.headers.get("Authorization") || "";
+          if (authHeader.startsWith("Bearer ")) {
+            const authCheck = await requireAuth(request, env);
+            if (!authCheck.error) uploadedBy = authCheck.user.uid;
+          }
+        }
+        if (!env.FLEEARN_MEDIA) {
+          return json({ success: false, message: "R2 storage (FLEEARN_MEDIA) is not configured" }, 503);
+        }
+        const fileName = sanitizeFileName(decodeURIComponent(rest[1]));
+        const key = `${folder}/${fileName}`;
+        const contentType = request.headers.get("Content-Type") || "application/octet-stream";
+        await env.FLEEARN_MEDIA.put(key, request.body, {
+          httpMetadata: { contentType },
+          customMetadata: { uploadedBy }
+        });
+        return new Response(null, { status: 200, headers: corsHeaders() });
+      }
+
+      // --- Authenticated Endpoints ---
+      const auth = await requireAuth(request, env);
+      if (auth.error) return auth.error;
+      const actor = auth.user;
+
+      if (method === "POST" && path === "/api/v1/auth/logout") {
+        await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE token_id = ?").bind(auth.tokenId).run();
+        return json({ success: true, message: "Logged out" });
+      }
+      if (method === "POST" && path === "/api/v1/auth/delete-account") {
+        const body = await readJson(request);
+        if (!(await verifyPin(body.pin, actor.pin_salt, actor.pin_hash))) {
+          return json({ success: false, message: "Invalid PIN" }, 403);
+        }
+        await env.DB.prepare("DELETE FROM users WHERE uid = ?").bind(actor.uid).run();
+        await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE uid = ?").bind(actor.uid).run();
+        return json({ success: true, message: "Account deleted" });
+      }
+
+      // --- User Home, Profile, 2FA, Plans & Wallet ---
+      if (method === "GET" && path === "/api/v1/user/home") return await handleHomeFeed(actor, env);
+      if (method === "PUT" && path === "/api/v1/user/profile") return await handleUpdateProfile(actor, request, env);
+      if (method === "PUT" && path === "/api/v1/user/pin") return await handleUpdatePin(actor, request, env);
+      if (method === "POST" && path === "/api/v1/user/totp") return await handleToggleUserTotp(actor, request, env);
+      if (method === "PUT" && path === "/api/v1/user/security-questions") return json({ success: true, message: "Saved" });
+
+      if (method === "POST" && path === "/api/v1/plans/purchase") return await handlePurchasePlan(actor, request, env);
+      if (method === "GET" && path === "/api/v1/plans/promos/validate") return await handleValidatePromo(url, env);
+      if (method === "POST" && path === "/api/v1/plans/renew") return await handleRenewPlan(actor, env);
+
+      if (method === "POST" && path === "/api/v1/wallet/deposit/nagorikpay") return await handleCreateDeposit(actor, request, env);
+      if (method === "GET" && path === "/api/v1/wallet/deposit/verify") return await handleVerifyDeposit(actor, url, env);
+      if (method === "POST" && path === "/api/v1/wallet/withdraw") return await handleWithdraw(actor, request, env);
+      if (method === "GET" && path === "/api/v1/wallet/withdraw-banks") return await handleGetWithdrawBanks(env);
+      if (method === "POST" && path === "/api/v1/wallet/send-money") return await handleSendMoney(actor, request, env);
+      if (method === "GET" && path === "/api/v1/wallet/transactions") return await handleGetTransactions(actor, url, env);
+
+      // --- Quick Actions, Feed, Audio & Notifications ---
+      if (method === "GET" && path === "/api/v1/feed") return await handleGetFeed(env);
+      if (method === "GET" && path === "/api/v1/audio/catalog") return await handleGetAudioCatalog(env);
+      if (method === "POST" && path === "/api/v1/user/caller-tune") return await handleSetCallerTune(actor, request, env);
+      if (method === "GET" && path === "/api/v1/user/notifications") return await handleGetNotifications(actor, env);
+      if (method === "POST" && path === "/api/v1/user/notifications/read") return await handleMarkNotificationsRead(actor, env);
+
+      if (method === "GET" && path === "/api/v1/referrals") return await handleGetReferrals(actor, env);
+      if (method === "POST" && path === "/api/v1/targets/claim") return await handleClaimTarget(actor, url, env);
+      if (method === "GET" && path === "/api/v1/notices") return await handleGetNotices(env);
+      if (method === "GET" && path === "/api/v1/leaderboard") return await handleLeaderboard(url, env);
+      if (method === "POST" && path === "/api/v1/teams/create") return await handleCreateTeam(actor, request, env);
+      if (method === "POST" && path === "/api/v1/teams/join") return await handleJoinTeam(actor, request, env);
+      if (method === "GET" && path === "/api/v1/teams/mine") return await handleMyTeamMembers(actor, env);
+      if (method === "POST" && path === "/api/v1/jobs/typing") return await handleSubmitTyping(actor, request, env);
+      if (method === "POST" && path === "/api/v1/ads/view-reward") return await handleAdViewReward(actor, env);
+      if (method === "POST" && path === "/api/v1/ads/impression") return await handleRecordAdImpression(url, env);
+      if (method === "GET" && path === "/api/v1/smm/platforms") return await handleGetSmmPlatforms(env);
+      if (method === "POST" && path === "/api/v1/smm/claim-email") return await handleClaimSmmEmail(actor, url, env);
+      if (method === "GET" && path === "/api/v1/smm/my-emails") return await handleMyClaimedSmmEmails(actor, env);
+      if (method === "POST" && path === "/api/v1/smm/submit") return await handleSubmitSmm(actor, request, env);
+      if (method === "POST" && path === "/api/v1/quiz/claim") return await handleClaimQuiz(actor, request, env);
+
+      // --- Marketplace, Recharge, TopUp, Reselling, Support ---
+      if (method === "GET" && path === "/api/v1/jobs/feed") return await handleJobFeed(url, env);
+      if (method === "POST" && path === "/api/v1/jobs/create") return await handleCreateMicroJob(actor, request, env);
+      if (method === "POST" && path === "/api/v1/jobs/submit") return await handleSubmitMicroJob(actor, request, env);
+      if (method === "GET" && path === "/api/v1/jobs/posted-submissions") return await handleGetPostedJobSubmissions(actor, env);
+      if (method === "POST" && (path === "/api/v1/jobs/submissions/review" || path === "/api/v1/jobs/posted-submissions/review")) return await handleUserReviewJobSubmission(actor, request, env);
+      if (method === "POST" && path === "/api/v1/telecom/recharge") return await handleMobileRecharge(actor, request, env);
+      if (method === "POST" && path === "/api/v1/gaming/topup") return await handleGameTopUp(actor, request, env);
+
+      if (method === "GET" && path === "/api/v1/reselling/feed") return await handleResellingFeed(url, env);
+      if (method === "POST" && path === "/api/v1/reselling/order") return await handlePlaceResellOrder(actor, request, env);
+      if (method === "GET" && path === "/api/v1/reselling/orders") return await handleMyResellOrders(actor, env);
+      if (method === "GET" && path === "/api/v1/reselling/chat") return await handleGetPublisherChat(actor, url, env);
+      if (method === "POST" && path === "/api/v1/reselling/chat") return await handleSendPublisherChat(actor, request, env);
+
+      if (method === "POST" && path === "/api/v1/support/ticket") return await handleSubmitTicket(actor, request, env);
+      if (method === "POST" && path === "/api/v1/support/feedback") return await handleSubmitFeedback(actor, request, env);
+
+      // --- Publisher ---
+      if (method === "GET" && path === "/api/v1/publisher/dashboard") return await handlePublisherDashboard(actor, env);
+      if (method === "GET" && path === "/api/v1/publisher/chats") return await handleGetPublisherChats(actor, env);
+      if (method === "POST" && path === "/api/v1/publisher/ads") return await handleCreateAd(actor, request, env);
+      if (method === "POST" && path === "/api/v1/publisher/products") return await handleCreateProduct(actor, request, env);
+      if (method === "POST" && path === "/api/v1/publisher/jobs/submissions/review") return await handlePublisherReviewJobSubmission(actor, request, env);
+      if (method === "POST" && path === "/api/v1/publisher/orders/confirm") return await handlePublisherConfirmOrder(actor, request, env);
+
+      // --- Discover E2E, Stories, Admins & Groups ---
+      if (method === "POST" && path === "/api/v1/discover/public-key") return await handlePublishE2EKey(actor, request, env);
+      if (method === "GET" && path === "/api/v1/discover/user") return await handleLookupPeer(actor, url, env);
+      if (method === "POST" && path === "/api/v1/discover/relay") return await handleSendRelay(actor, request, env);
+      if (method === "GET" && path === "/api/v1/discover/relay/poll") return await handlePollRelay(actor, env);
+      if (method === "GET" && path === "/api/v1/discover/stories") return await handleGetStories(env);
+      if (method === "POST" && path === "/api/v1/discover/stories") return await handlePostStory(actor, request, env);
+      if (method === "GET" && path === "/api/v1/discover/admins") return await handleGetDiscoverAdmins(env);
+
+      if (method === "GET" && path === "/api/v1/discover/groups") return await handleGetDiscoverGroups(actor, url, env);
+      if (method === "POST" && path === "/api/v1/discover/groups/messages") return await handleSendDiscoverGroupMessage(actor, request, env);
+      if (method === "POST" && path === "/api/v1/discover/groups/call/join") return await handleJoinGroupCall(actor, request, env);
+      if (method === "POST" && path === "/api/v1/discover/groups/call/signal") return await handleSendGroupCallSignal(actor, request, env);
+      if (method === "POST" && path === "/api/v1/discover/groups/call/leave") return await handleLeaveGroupCall(actor, url, env);
+      if (method === "GET" && path.startsWith("/api/v1/discover/groups/") && path.endsWith("/info")) {
+        const gid = path.split("/")[5];
+        return await handleGetDiscoverGroupInfo(actor, gid, env);
+      }
+      if (method === "POST" && path.startsWith("/api/v1/discover/groups/") && path.endsWith("/join")) {
+        const gid = path.split("/")[5];
+        return await handleJoinDiscoverGroup(actor, gid, env);
+      }
+      if (method === "POST" && path.startsWith("/api/v1/discover/groups/") && path.endsWith("/leave")) {
+        const gid = path.split("/")[5];
+        return await handleLeaveDiscoverGroup(actor, gid, env);
+      }
+      if (method === "GET" && path.startsWith("/api/v1/discover/groups/") && path.endsWith("/messages")) {
+        const gid = path.split("/")[5];
+        return await handleGetDiscoverGroupMessages(actor, gid, env);
+      }
+      if (method === "GET" && path.startsWith("/api/v1/discover/groups/") && path.endsWith("/call")) {
+        const gid = path.split("/")[5];
+        return await handlePollGroupCall(actor, gid, url, env);
+      }
+
+      // --- Direct P2P WebRTC 1-to-1 Call Signaling ---
+      if (method === "POST" && path === "/api/v1/rtc/p2p/invite") return await handleP2pInvite(actor, request, env);
+      if (method === "GET" && path === "/api/v1/rtc/p2p/incoming") return await handleP2pIncoming(actor, env);
+      if (method === "POST" && path === "/api/v1/rtc/p2p/answer") return await handleP2pAnswer(actor, request, env);
+      if (method === "POST" && path === "/api/v1/rtc/p2p/ice") return await handleP2pIce(actor, request, env);
+      if (method === "GET" && path === "/api/v1/rtc/p2p/status") return await handleP2pStatus(url, env);
+      if (method === "POST" && path === "/api/v1/rtc/p2p/end") return await handleP2pEnd(url, env);
+
+      // --- Cloudflare Calls Serverless SFU Proxy & Call Signaling ---
+      if (method === "POST" && path === "/api/v1/sfu/sessions/new") return await handleSfuNewSession(env);
+      if (method === "POST" && path === "/api/v1/sfu/tracks/new") return await handleSfuAddTracks(request, env);
+      if (method === "PUT" && path === "/api/v1/sfu/renegotiate") return await handleSfuRenegotiate(request, env);
+      if (method === "POST" && path === "/api/v1/sfu/calls/invite") return await handleSfuCallInvite(actor, request, env);
+      if (method === "GET" && path === "/api/v1/sfu/calls/incoming") return await handleSfuIncomingCall(actor, env);
+      if (method === "POST" && path === "/api/v1/sfu/calls/answer") return await handleSfuCallAnswer(actor, request, env);
+      if (method === "GET" && path === "/api/v1/sfu/calls/status") return await handleSfuCallStatus(url, env);
+      if (method === "POST" && path === "/api/v1/sfu/calls/end") return await handleSfuCallEnd(url, env);
+
+      // --- Admin / Moderator / Super Admin ---
+      if (path.startsWith("/api/v1/admin/") || path.startsWith("/api/v1/superadmin/")) {
+        return await handleAdminRoutes(actor, method, path, url, request, env);
+      }
+
+      return json({ success: false, message: `Route not found: ${method} ${path}` }, 404);
+    } catch (err) {
+      return json({ success: false, message: err?.message || "Internal server error" }, 500);
+    }
+  }
+};
+
+// ---------------- System Bootstrap & Auth Helpers ----------------
+
+let schemaInitialized = false;
+
+async function ensureAllTables(env) {
+  if (schemaInitialized || !env.DB) return;
+  try {
+    const createStatements = [
+      `CREATE TABLE IF NOT EXISTS users (
+        uid TEXT PRIMARY KEY,
+        serial_number INTEGER NOT NULL,
+        role TEXT NOT NULL DEFAULT 'USER',
+        name TEXT NOT NULL,
+        father_name TEXT NOT NULL DEFAULT '',
+        profile_photo_url TEXT,
+        mobile TEXT NOT NULL,
+        address TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        gender TEXT NOT NULL DEFAULT 'Other',
+        age INTEGER NOT NULL DEFAULT 18,
+        country TEXT NOT NULL DEFAULT 'Bangladesh',
+        nid_or_birth_reg TEXT,
+        organization_name TEXT,
+        organization_email_or_web TEXT,
+        organization_photo_url TEXT,
+        referral_code_used TEXT,
+        team_name TEXT,
+        active_plan TEXT NOT NULL DEFAULT 'NONE',
+        plan_days_remaining INTEGER NOT NULL DEFAULT 0,
+        has_blue_verify_badge INTEGER NOT NULL DEFAULT 0,
+        account_status TEXT NOT NULL DEFAULT 'ACTIVE',
+        balance_bdt REAL NOT NULL DEFAULT 0.0,
+        pending_balance_bdt REAL NOT NULL DEFAULT 0.0,
+        total_withdrawn_bdt REAL NOT NULL DEFAULT 0.0,
+        login_streak_days INTEGER NOT NULL DEFAULT 1,
+        account_age_days INTEGER NOT NULL DEFAULT 1,
+        monthly_withdrawals_used INTEGER NOT NULL DEFAULT 0,
+        daily_activity_percent INTEGER NOT NULL DEFAULT 0,
+        pin_salt TEXT NOT NULL,
+        pin_hash TEXT NOT NULL,
+        pin_enc TEXT,
+        mfa_enabled INTEGER NOT NULL DEFAULT 0,
+        totp_secret TEXT,
+        totp_linked INTEGER NOT NULL DEFAULT 0,
+        granted_permissions_json TEXT NOT NULL DEFAULT '[]',
+        e2e_public_key TEXT,
+        caller_tune_url TEXT,
+        plan_activated_verified INTEGER NOT NULL DEFAULT 0,
+        created_at_iso TEXT NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS sessions (token_id TEXT PRIMARY KEY, uid TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS transactions (id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, amount_bdt REAL NOT NULL, is_credit INTEGER NOT NULL, fee_bdt REAL NOT NULL DEFAULT 0.0, status TEXT NOT NULL DEFAULT 'COMPLETED', created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS pending_deposits (transaction_ref TEXT PRIMARY KEY, uid TEXT NOT NULL, amount_bdt REAL NOT NULL, nagorik_txn_id TEXT, status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS withdrawals (id TEXT PRIMARY KEY, uid TEXT NOT NULL, method TEXT NOT NULL, wallet_number TEXT NOT NULL, bank_details_json TEXT, gross_amount_bdt REAL NOT NULL, charge_bdt REAL NOT NULL, net_payable_bdt REAL NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS micro_jobs (id TEXT PRIMARY KEY, publisher_uid TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, category_id TEXT NOT NULL, category_name TEXT NOT NULL, thumbnails_json TEXT NOT NULL DEFAULT '[]', proof_fields_json TEXT NOT NULL DEFAULT '[]', price_per_slot_bdt REAL NOT NULL, total_slots INTEGER NOT NULL, remaining_slots INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', region_type TEXT NOT NULL DEFAULT 'LOCAL', created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS job_submissions (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, worker_uid TEXT NOT NULL, proof_text TEXT NOT NULL, proof_media_url TEXT, proof_entries_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS ad_banners (id TEXT PRIMARY KEY, publisher_uid TEXT NOT NULL, media_url TEXT NOT NULL, is_video INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL, target_url TEXT, view_count INTEGER NOT NULL DEFAULT 0, duration_days INTEGER NOT NULL DEFAULT 30, duration_hours INTEGER NOT NULL DEFAULT 720, status TEXT NOT NULL DEFAULT 'PENDING', created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS home_banners (id TEXT PRIMARY KEY, image_url TEXT NOT NULL, title TEXT NOT NULL, target_url TEXT)`,
+      `CREATE TABLE IF NOT EXISTS sponsors (id TEXT PRIMARY KEY, title TEXT NOT NULL, subtitle TEXT NOT NULL, banner_url TEXT NOT NULL, target_url TEXT NOT NULL, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS resell_products (id TEXT PRIMARY KEY, product_code TEXT NOT NULL, publisher_uid TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL, images_json TEXT NOT NULL DEFAULT '[]', variants_json TEXT NOT NULL DEFAULT '[]', admin_price_bdt REAL NOT NULL, resell_price_bdt REAL NOT NULL, stock_slots INTEGER NOT NULL, region_type TEXT NOT NULL DEFAULT 'LOCAL', status TEXT NOT NULL DEFAULT 'PENDING', created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS resell_orders (id TEXT PRIMARY KEY, product_code TEXT NOT NULL, product_title TEXT NOT NULL, buyer_uid TEXT NOT NULL, publisher_uid TEXT NOT NULL DEFAULT '', customer_name TEXT NOT NULL, customer_mobile TEXT NOT NULL, customer_address TEXT NOT NULL, customer_email TEXT, customer_village TEXT NOT NULL DEFAULT '', customer_upazila TEXT NOT NULL DEFAULT '', customer_district TEXT NOT NULL DEFAULT '', customer_division TEXT NOT NULL DEFAULT '', customer_country TEXT NOT NULL DEFAULT '', customer_gender TEXT NOT NULL DEFAULT '', selected_variants_json TEXT NOT NULL DEFAULT '[]', paid_bdt REAL NOT NULL, admin_price_bdt REAL NOT NULL DEFAULT 0, cashback_credited_bdt REAL NOT NULL, held_released INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, title TEXT NOT NULL, body_text TEXT NOT NULL, attachment_url TEXT, attachment_type TEXT NOT NULL DEFAULT 'TEXT', created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS drive_offers (id TEXT PRIMARY KEY, operator_name TEXT NOT NULL, title TEXT NOT NULL, data_gb TEXT NOT NULL, voice_minutes TEXT NOT NULL, validity_days INTEGER NOT NULL, price_bdt REAL NOT NULL, commission_profit_bdt REAL NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS topup_packages (id TEXT PRIMARY KEY, game_name TEXT NOT NULL, diamonds_label TEXT NOT NULL, price_bdt REAL NOT NULL, cashback_bdt REAL NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS recharge_topups (id TEXT PRIMARY KEY, uid TEXT NOT NULL, request_type TEXT NOT NULL, operator_or_game TEXT NOT NULL, target_number_or_game_uid TEXT NOT NULL, amount_bdt REAL NOT NULL, cashback_bdt REAL NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING')`,
+      `CREATE TABLE IF NOT EXISTS smm_platforms (id TEXT PRIMARY KEY, name TEXT NOT NULL, instructions TEXT NOT NULL, reward_price_bdt REAL NOT NULL, tutorial_video_url TEXT, credential_fields_json TEXT NOT NULL DEFAULT '["Credential","Password"]', creator_uid TEXT NOT NULL DEFAULT '')`,
+      `CREATE TABLE IF NOT EXISTS smm_submissions (id TEXT PRIMARY KEY, platform_id TEXT NOT NULL, platform_name TEXT NOT NULL, creator_uid TEXT NOT NULL DEFAULT '', user_uid TEXT NOT NULL, user_name TEXT NOT NULL, entries_json TEXT NOT NULL DEFAULT '[]', reward_price_bdt REAL NOT NULL, moderator_code TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS support_tickets (id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, telegram_username TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'OPEN', reply TEXT)`,
+      `CREATE TABLE IF NOT EXISTS feedbacks (id TEXT PRIMARY KEY, uid TEXT NOT NULL, stars INTEGER NOT NULL, comment TEXT NOT NULL, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, leader_uid TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', team_link TEXT NOT NULL DEFAULT '', leader_telegram TEXT NOT NULL DEFAULT '', admin1_telegram TEXT NOT NULL DEFAULT '', admin2_telegram TEXT NOT NULL DEFAULT '', created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS stories (id TEXT PRIMARY KEY, uid TEXT NOT NULL, author_name TEXT NOT NULL, author_photo_url TEXT, media_url TEXT NOT NULL, caption TEXT NOT NULL, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS e2e_relay (id TEXT PRIMARY KEY, sender_uid TEXT NOT NULL, sender_name TEXT NOT NULL, recipient_uid TEXT NOT NULL, message_type TEXT NOT NULL DEFAULT 'TEXT', ciphertext_base64 TEXT NOT NULL, sender_public_key_base64 TEXT NOT NULL, timestamp_millis INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS sfu_calls (call_id TEXT PRIMARY KEY, caller_uid TEXT NOT NULL, caller_name TEXT NOT NULL, callee_uid TEXT NOT NULL, callee_name TEXT NOT NULL, is_video INTEGER NOT NULL DEFAULT 0, caller_session_id TEXT NOT NULL, caller_track_name TEXT NOT NULL, callee_session_id TEXT, callee_track_name TEXT, status TEXT NOT NULL DEFAULT 'RINGING', updated_at INTEGER NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS quiz_claims (uid TEXT NOT NULL, date_key TEXT NOT NULL, reward_bdt REAL NOT NULL, last_attempt_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, date_key))`,
+      `CREATE TABLE IF NOT EXISTS target_claims (uid TEXT NOT NULL, target_type TEXT NOT NULL, claimed_at_iso TEXT NOT NULL, PRIMARY KEY (uid, target_type))`,
+      `CREATE TABLE IF NOT EXISTS typing_submissions (id TEXT PRIMARY KEY, uid TEXT NOT NULL, article_text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS referral_verifications (referred_uid TEXT PRIMARY KEY, referrer_uid TEXT NOT NULL, verified_at_ms INTEGER NOT NULL, day_key TEXT NOT NULL, week_key TEXT NOT NULL, month_key TEXT NOT NULL, year_key TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS feed_posts (id TEXT PRIMARY KEY, author_uid TEXT NOT NULL, author_name TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', media_type TEXT NOT NULL DEFAULT 'TEXT', media_url TEXT, created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS user_notifications (id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'GENERAL', ref_id TEXT, is_read INTEGER NOT NULL DEFAULT 0, created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS audio_tracks (id TEXT PRIMARY KEY, title TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'BOTH', audio_url TEXT NOT NULL, uploaded_by TEXT NOT NULL DEFAULT '', created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS audit_logs (id TEXT PRIMARY KEY, actor_uid TEXT NOT NULL, actor_role TEXT NOT NULL, action TEXT NOT NULL, target_uid TEXT, reason TEXT NOT NULL, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS promo_codes (id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, discount_bdt REAL NOT NULL DEFAULT 0.0, active INTEGER NOT NULL DEFAULT 1, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS marketplace_categories (id TEXT PRIMARY KEY, target_type TEXT NOT NULL, name TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS smm_email_inventory (id TEXT PRIMARY KEY, platform_id TEXT NOT NULL, email_text TEXT NOT NULL, claimed_by_uid TEXT, claimed_at_iso TEXT)`,
+      `CREATE TABLE IF NOT EXISTS publisher_chats (id TEXT PRIMARY KEY, context_id TEXT NOT NULL DEFAULT '', buyer_uid TEXT NOT NULL, publisher_uid TEXT NOT NULL, sender_uid TEXT NOT NULL, sender_name TEXT NOT NULL DEFAULT '', message_type TEXT NOT NULL DEFAULT 'TEXT', content TEXT NOT NULL, voice_duration_sec INTEGER NOT NULL DEFAULT 0, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS discover_groups (id TEXT PRIMARY KEY, code5 TEXT UNIQUE NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', avatar_url TEXT, allowed_plans_json TEXT NOT NULL DEFAULT '["PREMIUM"]', allow_member_messages INTEGER NOT NULL DEFAULT 1, creator_uid TEXT NOT NULL DEFAULT '', active_call_room_id TEXT, active_call_is_video INTEGER NOT NULL DEFAULT 0, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS discover_group_members (group_id TEXT NOT NULL, uid TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', joined_at_iso TEXT NOT NULL, PRIMARY KEY (group_id, uid))`,
+      `CREATE TABLE IF NOT EXISTS discover_group_messages (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, sender_uid TEXT NOT NULL, sender_name TEXT NOT NULL DEFAULT '', sender_plan TEXT NOT NULL DEFAULT 'NONE', message_type TEXT NOT NULL DEFAULT 'TEXT', content TEXT NOT NULL, voice_duration_sec INTEGER NOT NULL DEFAULT 0, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS discover_group_call_participants (group_id TEXT NOT NULL, uid TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT 'webrtc', track_name TEXT NOT NULL DEFAULT '', is_video INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY (group_id, uid))`,
+      `CREATE TABLE IF NOT EXISTS discover_group_rtc_signals (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, from_uid TEXT NOT NULL, to_uid TEXT NOT NULL, signal_type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS rtc_p2p_calls (call_id TEXT PRIMARY KEY, caller_uid TEXT NOT NULL, caller_name TEXT NOT NULL DEFAULT '', callee_uid TEXT NOT NULL, callee_name TEXT NOT NULL DEFAULT '', is_video INTEGER NOT NULL DEFAULT 0, sdp_offer TEXT, sdp_answer TEXT, caller_ice_json TEXT NOT NULL DEFAULT '[]', callee_ice_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'RINGING', updated_at INTEGER NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS website_cms (id TEXT PRIMARY KEY, cms_json TEXT NOT NULL DEFAULT '{}', apk_releases_json TEXT NOT NULL DEFAULT '[]', honorable_persons_json TEXT NOT NULL DEFAULT '[]', gallery_posts_json TEXT NOT NULL DEFAULT '[]', updated_at_iso TEXT NOT NULL DEFAULT '')`,
+      `INSERT OR IGNORE INTO website_cms (id, cms_json, apk_releases_json, honorable_persons_json, gallery_posts_json, updated_at_iso) VALUES ('main', '{}', '[]', '[]', '[]', '2026-11-30 00:00')`,
+      `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('company_config', '{"companyName":"Fleearn Bangladesh Ltd.","email":"hello.fleearn@yahoo.com","address":"Chittagong, Bangladesh","website":"www.fleearn.site"}')`,
+      `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('rates_config', '{"sendMoneyFeeBdt":10.0,"jobPostFeeRate":0.10,"teamCreateFeeBdt":1500.0,"productPostFeeBdt":25.0,"typingJobRewardBdt":0.50,"typingJobTitle":"","adViewRewardBdt":0.10,"referralGen1Bdt":100.0,"referralGen2Bdt":30.0,"referralGen3Bdt":20.0,"courseEnabled":true,"p2pEnabled":true,"maintenanceMode":false,"maintenanceTitle":"","adViewLinks":[]}')`,
+      `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('company_profit', '{"totalCompanyProfitBdt":0.0,"withdrawChargesBdt":0.0,"sendMoneyFeesBdt":0.0,"jobPostFeesBdt":0.0,"teamCreationFeesBdt":0.0,"productPostFeesBdt":0.0,"adRevenueBdt":0.0,"expiredTargetProfitBdt":0.0}')`,
+      `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('withdraw_banks', '{"bkashEnabled":true,"nagadEnabled":true,"redotpayEnabled":true,"swiftEnabled":true}')`,
+      `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('app_update_popup', '{"title":"","linkUrl":"","latestVersionCode":0}')`,
+      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('social', 'JOB', 'Social Tasks')`,
+      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('app', 'JOB', 'App Testing')`,
+      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('review', 'JOB', 'Reviews')`,
+      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('signup', 'JOB', 'Signups')`,
+      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_elec', 'PRODUCT', 'Electronics')`,
+      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_fash', 'PRODUCT', 'Fashion')`,
+      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_gadg', 'PRODUCT', 'Gadgets')`,
+      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_life', 'PRODUCT', 'Lifestyle')`
+    ];
+
+    await env.DB.batch(createStatements.map(sql => env.DB.prepare(sql)));
+    await ensureUsersTableColumns(env);
+    schemaInitialized = true;
+  } catch (_e) {}
+}
+
+async function handleBootstrapStatus(env) {
+  const hasDbBinding = Boolean(env.DB);
+  const hasR2Binding = Boolean(env.FLEEARN_MEDIA);
+  let d1Ready = false;
+  let d1SchemaMissing = false;
+  let superAdminClaimed = Boolean(env.SUPER_ADMIN_INITIAL_PIN);
+  let maintenanceMode = false;
+  let maintenanceTitle = "";
+  let appUpdatePopup = { title: "", linkUrl: "", latestVersionCode: 0 };
+
+  if (hasDbBinding) {
+    try {
+      const row = await env.DB.prepare("SELECT uid FROM users WHERE uid = ?").bind("2506602591").first();
+      d1Ready = true;
+      if (row) superAdminClaimed = true;
+      const rates = await getSettingJson(env, "rates_config", {});
+      maintenanceMode = Boolean(rates && rates.maintenanceMode);
+      maintenanceTitle = String((rates && rates.maintenanceTitle) || "");
+      appUpdatePopup = await getSettingJson(env, "app_update_popup", appUpdatePopup);
+    } catch (_err) {
+      d1SchemaMissing = true;
+    }
+  }
+
+  return json({
+    success: true,
+    data: {
+      workerDeployed: true,
+      d1Ready,
+      d1SchemaMissing,
+      r2Ready: hasR2Binding,
+      superAdminClaimed,
+      maintenanceMode,
+      maintenanceTitle,
+      appUpdatePopup
+    }
+  });
+}
+
+async function handleBootstrapSuperAdmin(request, env) {
+  if (!env.DB) {
+    return json({ success: false, message: "D1 database binding (DB) is missing in Cloudflare Worker settings" }, 503);
+  }
+  if (env.SUPER_ADMIN_INITIAL_PIN) {
+    return json({ success: false, message: "Super Admin PIN is managed via Worker secret" }, 409);
+  }
+
+  const b = await readJson(request);
+  const pin = String(b.pin || "").trim();
+  if (!/^\d{6}$/.test(pin)) {
+    return json({ success: false, message: "Please enter a valid 6-digit numeric PIN" }, 400);
+  }
+
+  const existing = await env.DB.prepare("SELECT uid FROM users WHERE uid = ?").bind("2506602591").first();
+  if (existing) {
+    return json({ success: false, message: "Primary Super Admin (2506602591) is already claimed" }, 409);
+  }
+
+  const salt = crypto.randomUUID();
+  const hash = await hashPin(pin, salt);
+  const pinEnc = await encryptPin(pin, env);
+  const totpSecret = generateBase32Secret();
+  const name = String(b.name || "").trim() || "Primary Super Admin";
+  const email = String(b.email || "").trim() || "hello.fleearn@yahoo.com";
+  const mobile = String(b.mobile || "").trim() || "01800000001";
+
+  const insertRes = await env.DB.prepare(`
+    INSERT OR IGNORE INTO users (uid, serial_number, role, name, mobile, address, email, gender, age, country,
+      active_plan, has_blue_verify_badge, account_status, balance_bdt, pin_salt, pin_hash, pin_enc,
+      mfa_enabled, totp_secret, totp_linked, granted_permissions_json, created_at_iso)
+    VALUES (?, 1, 'SUPER_ADMIN', ?, ?, 'Chittagong, Bangladesh', ?, 'Male', 28, 'Bangladesh',
+      'PREMIUM', 1, 'ACTIVE', 0.0, ?, ?, ?, 1, ?, 0, ?, ?)
+  `).bind("2506602591", name, mobile, email, salt, hash, pinEnc, totpSecret, JSON.stringify(ALL_ADMIN_FUNCTIONS), nowIso()).run();
+
+  if (!insertRes?.meta?.changes) {
+    return json({ success: false, message: "Primary Super Admin (2506602591) is already claimed" }, 409);
+  }
+
+  return json({
+    success: true,
+    message: "Primary Super Admin created. Link Google Authenticator to continue.",
+    data: {
+      uid: "2506602591",
+      roleLabel: "SUPER_ADMIN",
+      secretBase32: totpSecret,
+      otpAuthUri: `otpauth://totp/Fleearn:${encodeURIComponent("2506602591")}?secret=${totpSecret}&issuer=Fleearn`,
+      isAlreadyLinked: false
+    }
+  });
+}
+
+async function handleLogin(request, env) {
+  const { uid, pin, mfaCode } = await readJson(request);
+  if (!uid || !pin) return json({ success: false, message: "UID and PIN are required" }, 400);
+
+  let user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(uid).first();
+
+  if (!user && uid === "2506602591" && pin.length === 6) {
+    const salt = crypto.randomUUID();
+    const hash = await hashPin(pin, salt);
+    const pinEnc = await encryptPin(pin, env);
+    const totpSecret = generateBase32Secret();
+    try {
+      await ensureUsersTableColumns(env);
+      await env.DB.prepare(`
+        INSERT OR IGNORE INTO users (uid, serial_number, role, name, mobile, address, email, gender, age, country,
+          active_plan, has_blue_verify_badge, account_status, balance_bdt, pin_salt, pin_hash, pin_enc,
+          mfa_enabled, totp_secret, totp_linked, granted_permissions_json, created_at_iso)
+        VALUES (?, 1, 'SUPER_ADMIN', 'Primary Super Admin', '01800000001', 'Chittagong, Bangladesh',
+          'hello.fleearn@yahoo.com', 'Male', 28, 'Bangladesh', 'PREMIUM', 1, 'ACTIVE', 0.0, ?, ?, ?, 0, ?, 0, ?, ?)
+      `).bind("2506602591", salt, hash, pinEnc, totpSecret, JSON.stringify(ALL_ADMIN_FUNCTIONS), nowIso()).run();
+      user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind("2506602591").first();
+    } catch (_e) {}
+  }
+
+  if (!user) return json({ success: false, message: "Invalid UID or PIN" }, 401);
+  const statusUpper = normalizeEnum(user.account_status, ["ACTIVE", "DEACTIVATED", "SUSPENDED", "BANNED"], "ACTIVE");
+  if (statusUpper === "BANNED") return json({ success: false, message: "Account is banned" }, 403);
+  if (statusUpper === "SUSPENDED") return json({ success: false, message: "Account is suspended" }, 403);
+
+  const ok = await verifyPin(pin, user.pin_salt, user.pin_hash);
+  if (!ok) return json({ success: false, message: "Invalid UID or PIN" }, 401);
+
+  const roleUpper = normalizeEnum(user.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  if (["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(roleUpper)) {
+    if (safeBool(user.mfa_enabled) && !safeBool(user.totp_linked)) {
+      return json({ success: false, message: "TOTP_SETUP_REQUIRED" }, 403);
+    }
+    if (safeBool(user.totp_linked) || safeBool(user.mfa_enabled)) {
+      if (!mfaCode || !(await verifyTotp(user.totp_secret, mfaCode))) {
+        return json({ success: false, message: "Valid 6-digit Google Authenticator code required" }, 401);
+      }
+    }
+  } else if (safeBool(user.mfa_enabled)) {
+    if (!mfaCode || !(await verifyTotp(user.totp_secret, mfaCode))) {
+      return json({ success: false, message: "Valid 6-digit 2FA code required" }, 401);
+    }
+  }
+
+  if (!["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(roleUpper)) {
+    const rates = await getSettingJson(env, "rates_config", {});
+    if (rates && rates.maintenanceMode) {
+      const mTitle = String(rates.maintenanceTitle || "").trim() || "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে";
+      return json({ success: false, message: `MAINTENANCE_MODE:${mTitle}` }, 503);
+    }
+  }
+
+  user = await enforcePlanLifecycle(env, user);
+  const token = await createSessionToken(user.uid, env);
+  return json({ success: true, message: `Welcome back, ${user.name || "Member"}`, data: { token, profile: mapUser(user) } });
+}
+
+async function ensureUsersTableColumns(env) {
+  const stmts = [
+    "ALTER TABLE users ADD COLUMN profile_photo_url TEXT",
+    "ALTER TABLE users ADD COLUMN father_name TEXT DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN nid_or_birth_reg TEXT",
+    "ALTER TABLE users ADD COLUMN referral_code_used TEXT",
+    "ALTER TABLE users ADD COLUMN team_name TEXT",
+    "ALTER TABLE users ADD COLUMN organization_name TEXT",
+    "ALTER TABLE users ADD COLUMN organization_email_or_web TEXT",
+    "ALTER TABLE users ADD COLUMN organization_photo_url TEXT",
+    "ALTER TABLE users ADD COLUMN granted_permissions_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE users ADD COLUMN account_status TEXT NOT NULL DEFAULT 'ACTIVE'",
+    "ALTER TABLE users ADD COLUMN active_plan TEXT NOT NULL DEFAULT 'NONE'",
+    "ALTER TABLE users ADD COLUMN mfa_enabled INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN totp_secret TEXT",
+    "ALTER TABLE users ADD COLUMN totp_linked INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN e2e_public_key TEXT",
+    "ALTER TABLE users ADD COLUMN plan_purchased_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN plan_expires_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN plan_expired INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN pending_balance_bdt REAL NOT NULL DEFAULT 0.0",
+    "ALTER TABLE users ADD COLUMN pin_enc TEXT",
+    "ALTER TABLE users ADD COLUMN caller_tune_url TEXT",
+    "ALTER TABLE users ADD COLUMN plan_activated_verified INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE withdrawals ADD COLUMN bank_details_json TEXT",
+    "ALTER TABLE pending_deposits ADD COLUMN nagorik_txn_id TEXT",
+    "ALTER TABLE ad_banners ADD COLUMN target_url TEXT",
+    "ALTER TABLE ad_banners ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE ad_banners ADD COLUMN duration_hours INTEGER NOT NULL DEFAULT 720",
+    "ALTER TABLE ad_banners ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE micro_jobs ADD COLUMN region_type TEXT NOT NULL DEFAULT 'LOCAL'",
+    "ALTER TABLE micro_jobs ADD COLUMN proof_fields_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE micro_jobs ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE job_submissions ADD COLUMN proof_entries_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE job_submissions ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE resell_products ADD COLUMN variants_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE resell_products ADD COLUMN region_type TEXT NOT NULL DEFAULT 'LOCAL'",
+    "ALTER TABLE resell_products ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE resell_orders ADD COLUMN publisher_uid TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE resell_orders ADD COLUMN admin_price_bdt REAL NOT NULL DEFAULT 0",
+    "ALTER TABLE resell_orders ADD COLUMN customer_village TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE resell_orders ADD COLUMN customer_upazila TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE resell_orders ADD COLUMN customer_district TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE resell_orders ADD COLUMN customer_division TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE resell_orders ADD COLUMN customer_country TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE resell_orders ADD COLUMN customer_gender TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE resell_orders ADD COLUMN selected_variants_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE resell_orders ADD COLUMN held_released INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE resell_orders ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE teams ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE teams ADD COLUMN team_link TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE teams ADD COLUMN leader_telegram TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE teams ADD COLUMN admin1_telegram TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE teams ADD COLUMN admin2_telegram TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE quiz_claims ADD COLUMN last_attempt_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE typing_submissions ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smm_platforms ADD COLUMN total_slots INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smm_platforms ADD COLUMN remaining_slots INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smm_platforms ADD COLUMN escrow_held INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smm_submissions ADD COLUMN moderator_code TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sessions ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE sessions ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE sessions ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE website_cms ADD COLUMN cms_json TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE website_cms ADD COLUMN apk_releases_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE website_cms ADD COLUMN honorable_persons_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE website_cms ADD COLUMN gallery_posts_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE website_cms ADD COLUMN updated_at_iso TEXT NOT NULL DEFAULT ''",
+    "UPDATE users SET account_status = UPPER(account_status) WHERE account_status IS NOT NULL AND account_status != UPPER(account_status)",
+    "UPDATE users SET role = UPPER(role) WHERE role IS NOT NULL AND role != UPPER(role)",
+    "UPDATE users SET active_plan = UPPER(active_plan) WHERE active_plan IS NOT NULL AND active_plan != UPPER(active_plan)",
+    "UPDATE users SET granted_permissions_json = '[]' WHERE granted_permissions_json IS NULL OR TRIM(granted_permissions_json) = '' OR granted_permissions_json = 'null'"
+  ];
+  for (const sql of stmts) {
+    try { await env.DB.prepare(sql).run(); } catch (_) {}
+  }
+}
+
+async function enforcePlanLifecycle(env, user) {
+  if (!user || !user.uid) return user;
+  const plan = normalizeEnum(user.active_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE");
+  const expiresMs = safeInt(user.plan_expires_at_ms, 0);
+  if (plan === "NONE" || expiresMs <= 0) return user;
+
+  const now = Date.now();
+  const dayMs = 86400000;
+  const graceCancelMs = expiresMs + 30 * dayMs;
+
+  if (now >= graceCancelMs) {
+    await env.DB.prepare(`
+      UPDATE users SET active_plan = 'NONE', plan_days_remaining = 0, plan_purchased_at_ms = 0,
+        plan_expires_at_ms = 0, plan_expired = 0 WHERE uid = ?
+    `).bind(user.uid).run();
+    return await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(user.uid).first() || user;
+  }
+
+  if (now >= expiresMs) {
+    if (!safeBool(user.plan_expired) || safeInt(user.plan_days_remaining, 0) !== 0) {
+      await env.DB.prepare("UPDATE users SET plan_days_remaining = 0, plan_expired = 1 WHERE uid = ?").bind(user.uid).run();
+      return await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(user.uid).first() || user;
+    }
+    return user;
+  }
+
+  const daysLeft = Math.max(1, Math.ceil((expiresMs - now) / dayMs));
+  if (safeInt(user.plan_days_remaining, 0) !== daysLeft || safeBool(user.plan_expired)) {
+    await env.DB.prepare("UPDATE users SET plan_days_remaining = ?, plan_expired = 0 WHERE uid = ?").bind(daysLeft, user.uid).run();
+    return await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(user.uid).first() || user;
+  }
+  return user;
+}
+
+async function handleRegisterUser(request, env) {
+  const b = await readJson(request);
+  if (!b.name || !b.mobile || !b.pin || b.pin.length !== 6) {
+    return json({ success: false, message: "Name, mobile, and 6-digit PIN are required" }, 400);
+  }
+  await ensureUsersTableColumns(env);
+  const uid = generateUid(1, b.mobile);
+
+  const existing = await env.DB.prepare("SELECT uid FROM users WHERE uid = ? OR mobile = ?").bind(uid, b.mobile).first();
+  if (existing) {
+    return json({ success: false, message: "এই নাম্বার দিয়ে আগে একাউন্ট খোলা আছে, লগইন করুন" }, 400);
+  }
+
+  const seq = await nextSerial(env);
+  const salt = crypto.randomUUID();
+  const hash = await hashPin(b.pin, salt);
+  const pinEnc = await encryptPin(b.pin, env);
+  const cleanRef = b.referralCode && String(b.referralCode).trim() !== uid ? String(b.referralCode).trim() : null;
+  await env.DB.prepare(`
+    INSERT INTO users (uid, serial_number, role, name, father_name, profile_photo_url, mobile, address,
+      email, gender, age, country, nid_or_birth_reg, referral_code_used, team_name,
+      active_plan, account_status, granted_permissions_json,
+      pin_salt, pin_hash, pin_enc, mfa_enabled, totp_secret, totp_linked, created_at_iso)
+    VALUES (?, ?, 'USER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', 'ACTIVE', '[]', ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    uid, seq, b.name, b.fatherName || "", b.profilePhotoUrl || null, b.mobile, b.address || "",
+    b.email || "", b.gender || "Other", safeInt(b.age, 18), b.country || "Bangladesh",
+    b.nidOrBirthReg || null, cleanRef, b.teamName || null,
+    salt, hash, pinEnc, b.mfaEnabled ? 1 : 0, b.mfaSecretBase32 || null, b.mfaEnabled ? 1 : 0, nowIso()
+  ).run();
+  return json({ success: true, data: { uid, serialNumber: seq } });
+}
+
+async function handleRegisterPublisher(request, env) {
+  const b = await readJson(request);
+  if (!b.name || !b.mobile || !b.pin || b.pin.length !== 6) {
+    return json({ success: false, message: "Name, mobile, and 6-digit PIN are required" }, 400);
+  }
+  await ensureUsersTableColumns(env);
+  const uid = generateUid(1, b.mobile);
+
+  const existing = await env.DB.prepare("SELECT uid FROM users WHERE uid = ? OR mobile = ?").bind(uid, b.mobile).first();
+  if (existing) {
+    return json({ success: false, message: "এই নাম্বার দিয়ে আগে একাউন্ট খোলা আছে, লগইন করুন" }, 400);
+  }
+
+  const seq = await nextSerial(env);
+  const salt = crypto.randomUUID();
+  const hash = await hashPin(b.pin, salt);
+  const pinEnc = await encryptPin(b.pin, env);
+  await env.DB.prepare(`
+    INSERT INTO users (uid, serial_number, role, name, profile_photo_url, mobile, address, email,
+      gender, age, country, nid_or_birth_reg, organization_name, organization_email_or_web, organization_photo_url,
+      active_plan, account_status, granted_permissions_json,
+      pin_salt, pin_hash, pin_enc, mfa_enabled, totp_secret, totp_linked, created_at_iso)
+    VALUES (?, ?, 'PUBLISHER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', 'ACTIVE', '[]', ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    uid, seq, b.name, b.profilePhotoUrl || null, b.mobile, b.address || "", b.email || "",
+    b.gender || "Other", safeInt(b.age, 18), b.country || "Bangladesh", b.nidOrBirthReg || null,
+    b.organizationName || "", b.organizationEmailOrWeb || "", b.organizationPhotoUrl || null,
+    salt, hash, pinEnc, b.mfaEnabled ? 1 : 0, b.mfaSecretBase32 || null, b.mfaEnabled ? 1 : 0, nowIso()
+  ).run();
+  return json({ success: true, data: { uid, serialNumber: seq } });
+}
+
+async function handleResetPin(request, env) {
+  const b = await readJson(request);
+  if (!b.uid || !b.newPin || b.newPin.length !== 6) {
+    return json({ success: false, message: "UID and valid 6-digit PIN required" }, 400);
+  }
+  const user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(b.uid).first();
+  if (!user) return json({ success: false, message: "Account not found" }, 404);
+
+  const contact = (b.contactVerification || "").trim().toLowerCase();
+  const matchesContact = contact && (
+    contact === (user.mobile || "").trim().toLowerCase() ||
+    contact === (user.email || "").trim().toLowerCase()
+  );
+  if (!matchesContact) return json({ success: false, message: "Registered mobile or email does not match" }, 403);
+
+  if (user.mfa_enabled && user.totp_secret && !(await verifyTotp(user.totp_secret, b.mfaCode || ""))) {
+    return json({ success: false, message: "Invalid Google Authenticator code" }, 403);
+  }
+  const salt = crypto.randomUUID();
+  const hash = await hashPin(b.newPin, salt);
+  const pinEnc = await encryptPin(b.newPin, env);
+  await env.DB.prepare("UPDATE users SET pin_salt = ?, pin_hash = ?, pin_enc = ? WHERE uid = ?").bind(salt, hash, pinEnc, user.uid).run();
+  return json({ success: true, message: "PIN reset successful" });
+}
+
+async function handleGetTotpSetup(url, env) {
+  const uid = url.searchParams.get("uid") || "";
+  const user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(uid).first();
+  if (!user) return json({ success: false, message: "Account not found" }, 404);
+  const secret = user.totp_secret || generateBase32Secret();
+  if (!user.totp_secret) {
+    await env.DB.prepare("UPDATE users SET totp_secret = ? WHERE uid = ?").bind(secret, uid).run();
+  }
+  return json({
+    success: true,
+    data: {
+      uid: user.uid,
+      roleLabel: user.role,
+      secretBase32: secret,
+      otpAuthUri: `otpauth://totp/Fleearn:${encodeURIComponent(user.uid)}?secret=${secret}&issuer=Fleearn`,
+      isAlreadyLinked: Boolean(user.totp_linked)
+    }
+  });
+}
+
+async function handleVerifyTotpSetup(request, env) {
+  const { uid, pin, code } = await readJson(request);
+  const user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(uid).first();
+  if (!user || !(await verifyPin(pin, user.pin_salt, user.pin_hash))) {
+    return json({ success: false, message: "Invalid credentials" }, 401);
+  }
+  if (!(await verifyTotp(user.totp_secret, code))) {
+    return json({ success: false, message: "Invalid TOTP code" }, 401);
+  }
+  await env.DB.prepare("UPDATE users SET mfa_enabled = 1, totp_linked = 1 WHERE uid = ?").bind(uid).run();
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(uid).first();
+  const token = await createSessionToken(uid, env);
+  return json({ success: true, data: { token, profile: mapUser(updated) } });
+}
+
+async function handleToggleUserTotp(actor, request, env) {
+  const { secretBase32, code, enable } = await readJson(request);
+  if (enable) {
+    if (!secretBase32 || !(await verifyTotp(secretBase32, code || ""))) {
+      return json({ success: false, message: "Invalid 6-digit authenticator code" }, 400);
+    }
+    await env.DB.prepare("UPDATE users SET mfa_enabled = 1, totp_linked = 1, totp_secret = ? WHERE uid = ?")
+      .bind(secretBase32, actor.uid).run();
+  } else {
+    await env.DB.prepare("UPDATE users SET mfa_enabled = 0, totp_linked = 0 WHERE uid = ?").bind(actor.uid).run();
+  }
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+// ---------------- Home, Profile, Wallet, Plans ----------------
+
+async function handleHomeFeed(actor, env) {
+  await runLazyAutoSweeps(env);
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const bannersRes = await safeSelect(env, "SELECT * FROM home_banners");
+  const keys = getPeriodKeys();
+
+  const dailyRow = await safeFirst(env, "SELECT COUNT(*) AS cnt FROM referral_verifications WHERE referrer_uid = ? AND day_key = ?", [freshActor.uid, keys.dayKey]);
+  const weeklyRow = await safeFirst(env, "SELECT COUNT(*) AS cnt FROM referral_verifications WHERE referrer_uid = ? AND week_key = ?", [freshActor.uid, keys.weekKey]);
+  const monthlyRow = await safeFirst(env, "SELECT COUNT(*) AS cnt FROM referral_verifications WHERE referrer_uid = ? AND month_key = ?", [freshActor.uid, keys.monthKey]);
+  const yearlyRow = await safeFirst(env, "SELECT COUNT(*) AS cnt FROM referral_verifications WHERE referrer_uid = ? AND year_key = ?", [freshActor.uid, keys.yearKey]);
+
+  const dailyRefs = safeInt(dailyRow?.cnt, 0);
+  const weeklyRefs = safeInt(weeklyRow?.cnt, 0);
+  const monthlyRefs = safeInt(monthlyRow?.cnt, 0);
+  const yearlyRefs = safeInt(yearlyRow?.cnt, 0);
+
+  const dailyClaimed = !!(await safeFirst(env, "SELECT 1 FROM target_claims WHERE uid = ? AND target_type = ?", [freshActor.uid, `DAILY:${keys.dayKey}`]));
+  const weeklyClaimed = !!(await safeFirst(env, "SELECT 1 FROM target_claims WHERE uid = ? AND target_type = ?", [freshActor.uid, `WEEKLY:${keys.weekKey}`]));
+  const monthlyClaimed = !!(await safeFirst(env, "SELECT 1 FROM target_claims WHERE uid = ? AND target_type = ?", [freshActor.uid, `MONTHLY:${keys.monthKey}`]));
+  const yearlyClaimed = !!(await safeFirst(env, "SELECT 1 FROM target_claims WHERE uid = ? AND target_type = ?", [freshActor.uid, `YEARLY:${keys.yearKey}`]));
+
+  const lastQuizRow = await safeFirst(env, "SELECT COALESCE(MAX(last_attempt_ms), 0) AS last_ms FROM quiz_claims WHERE uid = ?", [freshActor.uid]);
+  const unreadNotifRow = await safeFirst(env, "SELECT COUNT(*) AS cnt FROM user_notifications WHERE uid = ? AND is_read = 0", [freshActor.uid]);
+
+  const companyConfig = await getSettingJson(env, "company_config", {});
+  const ratesConfig = await getSettingJson(env, "rates_config", {});
+  const withdrawBanks = await getSettingJson(env, "withdraw_banks", { bkashEnabled: true, nagadEnabled: true, redotpayEnabled: true, swiftEnabled: true });
+  const appUpdatePopup = await getSettingJson(env, "app_update_popup", { title: "", linkUrl: "", latestVersionCode: 0 });
+
+  return json({
+    success: true,
+    data: {
+      profile: mapUser(freshActor),
+      homeBanners: bannersRes.map(r => ({
+        id: r.id, imageUrl: r.image_url, title: r.title, targetUrl: r.target_url || null
+      })),
+      targetProgress: {
+        dailyRefs, dailyTarget: 5, dailyClaimed,
+        weeklyRefs, weeklyTarget: 20, weeklyClaimed,
+        monthlyRefs, monthlyTarget: 50, monthlyClaimed,
+        yearlyRefs, yearlyTarget: 500, yearlyClaimed,
+        streakDays: yearlyRefs, streakTarget: 500, streakClaimed: yearlyClaimed
+      },
+      lastQuizAttemptAtMs: safeInt(lastQuizRow?.last_ms, 0),
+      unreadNotificationCount: safeInt(unreadNotifRow?.cnt, 0),
+      withdrawBanks,
+      appUpdatePopup,
+      companyConfig,
+      ratesConfig
+    }
+  });
+}
+
+async function handleUpdateProfile(actor, request, env) {
+  const b = await readJson(request);
+  await env.DB.prepare(`
+    UPDATE users SET address = ?, gender = ?, age = ?, country = ?, nid_or_birth_reg = ?,
+      father_name = ?, profile_photo_url = ? WHERE uid = ?
+  `).bind(
+    b.address ?? actor.address, b.gender ?? actor.gender, Number(b.age ?? actor.age),
+    b.country ?? actor.country, bVal(b.nidOrBirthReg ?? actor.nid_or_birth_reg),
+    bVal(b.fatherName ?? actor.father_name), bVal(b.profilePhotoUrl ?? actor.profile_photo_url), actor.uid
+  ).run();
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleUpdatePin(actor, request, env) {
+  const { oldPin, newPin } = await readJson(request);
+  if (!(await verifyPin(oldPin, actor.pin_salt, actor.pin_hash))) {
+    return json({ success: false, message: "Current PIN is incorrect" }, 403);
+  }
+  if (!newPin || newPin.length !== 6) return json({ success: false, message: "New PIN must be 6 digits" }, 400);
+  const salt = crypto.randomUUID();
+  const hash = await hashPin(newPin, salt);
+  const pinEnc = await encryptPin(newPin, env);
+  await env.DB.prepare("UPDATE users SET pin_salt = ?, pin_hash = ?, pin_enc = ? WHERE uid = ?").bind(salt, hash, pinEnc, actor.uid).run();
+  return json({ success: true, message: "PIN updated" });
+}
+
+async function handleValidatePromo(url, env) {
+  const rawCode = String(url.searchParams.get("code") || "").trim().toUpperCase();
+  if (!rawCode) {
+    return json({ success: true, data: { valid: false, code: "", discountBdt: 0, message: "Promo code required" } });
+  }
+  const promo = await safeFirst(env, "SELECT * FROM promo_codes WHERE UPPER(code) = ? AND active = 1", [rawCode]);
+  if (!promo) {
+    return json({ success: true, data: { valid: false, code: rawCode, discountBdt: 0, message: "Invalid or expired promo code" } });
+  }
+  return json({
+    success: true,
+    data: { valid: true, code: promo.code, discountBdt: safeNum(promo.discount_bdt, 0), message: `Promo applied: ${safeNum(promo.discount_bdt, 0)} BDT discount` }
+  });
+}
+
+async function handlePurchasePlan(actor, request, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const { planTier, promoCode } = await readJson(request);
+  const cfg = PLAN_CONFIG[planTier];
+  if (!cfg || planTier === "NONE") return json({ success: false, message: "Invalid plan" }, 400);
+  const originalCost = cfg.price;
+
+  let discountBdt = 0;
+  let promoApplied = null;
+  const cleanPromo = String(promoCode || "").trim().toUpperCase();
+  if (cleanPromo) {
+    const promo = await safeFirst(env, "SELECT * FROM promo_codes WHERE UPPER(code) = ? AND active = 1", [cleanPromo]);
+    if (!promo) return json({ success: false, message: "Invalid or inactive promo code" }, 400);
+    discountBdt = Math.min(originalCost, safeNum(promo.discount_bdt, 0));
+    promoApplied = promo.code;
+  }
+
+  const netPaid = Math.max(0, originalCost - discountBdt);
+  if (freshActor.balance_bdt < netPaid) return json({ success: false, message: `Insufficient balance (${netPaid} BDT needed)` }, 400);
+
+  const purchasedAtMs = Date.now();
+  const expiresAtMs = purchasedAtMs + 30 * 86400000;
+
+  await env.DB.prepare(`
+    UPDATE users SET balance_bdt = balance_bdt - ?, active_plan = ?, plan_days_remaining = 30,
+      plan_purchased_at_ms = ?, plan_expires_at_ms = ?, plan_expired = 0,
+      has_blue_verify_badge = ? WHERE uid = ?
+  `).bind(netPaid, planTier, purchasedAtMs, expiresAtMs, cfg.badge ? 1 : freshActor.has_blue_verify_badge, freshActor.uid).run();
+
+  const txTitle = promoApplied ? `${planTier} Plan Activated (Promo ${promoApplied})` : `${planTier} Plan Activated`;
+  await insertTx(env, freshActor.uid, "PLAN_UPGRADE", txTitle, netPaid, false, 0);
+
+  const refCode = String(freshActor.referral_code_used || "").trim();
+  if (!safeBool(freshActor.plan_activated_verified) && refCode && refCode !== freshActor.uid) {
+    const keys = getPeriodKeys(purchasedAtMs);
+    const insRef = await env.DB.prepare(`
+      INSERT OR IGNORE INTO referral_verifications (referred_uid, referrer_uid, verified_at_ms, day_key, week_key, month_key, year_key)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).bind(freshActor.uid, refCode, purchasedAtMs, keys.dayKey, keys.weekKey, keys.monthKey, keys.yearKey).run();
+    if (insRef?.meta?.changes > 0) {
+      await env.DB.prepare("UPDATE users SET plan_activated_verified = 1 WHERE uid = ?").bind(freshActor.uid).run();
+      const rates = await getSettingJson(env, "rates_config", { referralGen1Bdt: 100, referralGen2Bdt: 30, referralGen3Bdt: 20 });
+      const genBonuses = [rates.referralGen1Bdt || 100, rates.referralGen2Bdt || 30, rates.referralGen3Bdt || 20];
+      let refUid = refCode;
+      const visited = new Set([freshActor.uid]);
+      for (let i = 0; i < 3 && refUid; i++) {
+        if (visited.has(refUid)) break;
+        visited.add(refUid);
+        const upline = await env.DB.prepare("SELECT uid, referral_code_used FROM users WHERE uid = ?").bind(refUid).first();
+        if (!upline) break;
+        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(genBonuses[i], upline.uid).run();
+        await insertTx(env, upline.uid, `REFERRAL_GEN${i + 1}`, `Gen ${i + 1} Referral Bonus (${freshActor.uid})`, genBonuses[i], true, 0);
+        refUid = String(upline.referral_code_used || "").trim();
+      }
+    }
+  } else if (!safeBool(freshActor.plan_activated_verified)) {
+    await env.DB.prepare("UPDATE users SET plan_activated_verified = 1 WHERE uid = ?").bind(freshActor.uid).run();
+  }
+
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(freshActor.uid).first();
+  return json({
+    success: true,
+    data: {
+      profile: mapUser(updated),
+      originalPriceBdt: originalCost,
+      discountBdt,
+      netPaidBdt: netPaid,
+      promoApplied,
+      purchasedAtMs,
+      expiresAtMs
+    }
+  });
+}
+
+async function handleRenewPlan(actor, env) {
+  const cfg = PLAN_CONFIG[actor.active_plan];
+  if (!cfg || actor.active_plan === "NONE") return json({ success: false, message: "No active plan" }, 400);
+  if (actor.balance_bdt < cfg.renew) return json({ success: false, message: `Insufficient balance (${cfg.renew} BDT needed)` }, 400);
+  const now = Date.now();
+  const baseExp = Math.max(now, safeInt(actor.plan_expires_at_ms, 0));
+  const nextExp = baseExp + 30 * 86400000;
+  const daysLeft = Math.max(1, Math.ceil((nextExp - now) / 86400000));
+  await env.DB.prepare(`
+    UPDATE users SET balance_bdt = balance_bdt - ?, plan_days_remaining = ?, plan_expires_at_ms = ?, plan_expired = 0 WHERE uid = ?
+  `).bind(cfg.renew, daysLeft, nextExp, actor.uid).run();
+  await insertTx(env, actor.uid, "PLAN_RENEW", `Renewed ${actor.active_plan} Plan`, cfg.renew, false, 0);
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+function extractNagorikGatewayId(obj, paymentUrl = "") {
+  const direct = [
+    obj?.transaction_id, obj?.transactionId, obj?.trx_id, obj?.payment_id, obj?.val_id,
+    obj?.data?.transaction_id, obj?.data?.transactionId, obj?.data?.trx_id, obj?.data?.payment_id
+  ].find(v => typeof v === "string" && v.trim().length > 0);
+  if (direct) return direct.trim();
+  if (paymentUrl) {
+    try {
+      const u = new URL(paymentUrl);
+      for (const k of ["transaction_id", "transactionId", "trx_id", "payment_id", "val_id"]) {
+        const val = (u.searchParams.get(k) || "").trim();
+        if (val) return val;
+      }
+      const seg = u.pathname.split("/").filter(Boolean).pop() || "";
+      if (seg && seg.length >= 6 && !["execute", "checkout", "payment", "pay"].includes(seg.toLowerCase())) {
+        return seg;
+      }
+    } catch (_) {}
+  }
+  return "";
+}
+
+function isNagorikVerifiedPayload(respOk, vJson) {
+  if (!respOk || !vJson || typeof vJson !== "object") return false;
+  const statuses = [
+    vJson.status, vJson.payment_status, vJson.trx_status,
+    vJson?.data?.status, vJson?.data?.payment_status, vJson?.data?.trx_status
+  ]
+    .filter(v => v !== undefined && v !== null)
+    .map(v => String(v).trim().toUpperCase());
+  const okWords = new Set(["COMPLETED", "COMPLETE", "SUCCESS", "SUCCEEDED", "PAID", "APPROVED", "VERIFIED"]);
+  return statuses.some(s => okWords.has(s)) || vJson.success === true || vJson.status === true || vJson?.data?.success === true;
+}
+
+async function handleCreateDeposit(actor, request, env) {
+  const url = new URL(request.url);
+  const { amountBdt } = await readJson(request);
+  const amount = Number(amountBdt || 0);
+  if (amount < 50) return json({ success: false, message: "Minimum deposit is 50 BDT" }, 400);
+  if (!env.NAGORIK_PAY_API_KEY) return json({ success: false, message: "Nagorik Pay API key not configured on Worker" }, 500);
+
+  const transactionRef = `np_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`;
+  await env.DB.prepare("INSERT INTO pending_deposits (transaction_ref, uid, amount_bdt, nagorik_txn_id, status, created_at_iso) VALUES (?, ?, ?, NULL, 'PENDING', ?)")
+    .bind(transactionRef, actor.uid, amount, nowIso()).run();
+
+  const resp = await fetch("https://secure-pay.nagorikpay.com/api/payment/create", {
+    method: "POST",
+    headers: {
+      "API-KEY": env.NAGORIK_PAY_API_KEY,
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    body: JSON.stringify({
+      cus_name: actor.name || "Fleearn Member",
+      cus_email: actor.email || "user@fleearn.site",
+      amount: String(amount),
+      success_url: `https://fleearn.site/nagorikpay/success?ref=${transactionRef}`,
+      cancel_url: `https://fleearn.site/nagorikpay/cancel?ref=${transactionRef}`,
+      webhook_url: `${url.origin}/api/v1/wallet/deposit/webhook`,
+      metadata: { uid: actor.uid, transaction_ref: transactionRef }
+    })
+  });
+  const npData = await resp.json().catch(() => ({}));
+  const paymentUrl = npData.payment_url || npData?.data?.payment_url;
+  if (!resp.ok || !paymentUrl) {
+    return json({ success: false, message: npData.message || "Nagorik Pay rejected request" }, 502);
+  }
+  const gatewayTxnId = extractNagorikGatewayId(npData, paymentUrl);
+  if (gatewayTxnId) {
+    try {
+      await env.DB.prepare("UPDATE pending_deposits SET nagorik_txn_id = ? WHERE transaction_ref = ?")
+        .bind(gatewayTxnId, transactionRef).run();
+    } catch (_) {}
+  }
+  return json({ success: true, data: { transactionRef, paymentUrl, amountBdt: amount } });
+}
+
+async function handleVerifyDeposit(actor, url, env) {
+  const ref = String(url.searchParams.get("ref") || "").trim();
+  const txnId = String(url.searchParams.get("txnId") || "").trim();
+  const pending = await safeFirst(
+    env,
+    "SELECT * FROM pending_deposits WHERE (transaction_ref = ? OR nagorik_txn_id = ?) AND uid = ?",
+    [ref, txnId || ref, actor.uid]
+  );
+  if (!pending) return json({ success: false, message: "Deposit reference not found" }, 404);
+
+  if (txnId && !pending.nagorik_txn_id) {
+    try {
+      await env.DB.prepare("UPDATE pending_deposits SET nagorik_txn_id = ? WHERE transaction_ref = ?")
+        .bind(txnId, pending.transaction_ref).run();
+    } catch (_) {}
+  }
+
+  if (pending.status === "COMPLETED") {
+    const fresh = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+    return json({ success: true, data: mapUser(fresh) });
+  }
+
+  const candidates = [...new Set([txnId, pending.nagorik_txn_id, pending.transaction_ref].map(v => String(v || "").trim()).filter(Boolean))];
+  let verifiedOk = false;
+  let lastMessage = "Payment not completed yet";
+  let matchedId = "";
+
+  for (const cand of candidates) {
+    const verifyResp = await fetch("https://secure-pay.nagorikpay.com/api/payment/verify", {
+      method: "POST",
+      headers: {
+        "API-KEY": env.NAGORIK_PAY_API_KEY,
+        "Content-Type": "application/json",
+        "Accept": "application/json"
+      },
+      body: JSON.stringify({ transaction_id: cand })
+    });
+    const vJson = await verifyResp.json().catch(() => ({}));
+    if (isNagorikVerifiedPayload(verifyResp.ok, vJson)) {
+      verifiedOk = true;
+      matchedId = extractNagorikGatewayId(vJson) || cand;
+      break;
+    }
+    if (vJson?.message) lastMessage = String(vJson.message);
+  }
+
+  if (!verifiedOk) return json({ success: false, message: lastMessage }, 400);
+
+  if (matchedId && matchedId !== pending.transaction_ref && !pending.nagorik_txn_id) {
+    try {
+      await env.DB.prepare("UPDATE pending_deposits SET nagorik_txn_id = ? WHERE transaction_ref = ?")
+        .bind(matchedId, pending.transaction_ref).run();
+    } catch (_) {}
+  }
+
+  await creditPendingDeposit(env, pending);
+  const fresh = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, data: mapUser(fresh) });
+}
+
+async function handleNagorikWebhook(request, env) {
+  const headerSecret = request.headers.get("X-Nagorik-Signature") || request.headers.get("API-KEY") || "";
+  if (env.NAGORIK_PAY_WEBHOOK_SECRET && headerSecret && headerSecret !== env.NAGORIK_PAY_WEBHOOK_SECRET && headerSecret !== env.NAGORIK_PAY_API_KEY) {
+    return json({ success: false, message: "Invalid webhook signature" }, 401);
+  }
+  const payload = await readJson(request);
+  const ref = payload?.metadata?.transaction_ref || payload?.data?.metadata?.transaction_ref || payload?.transaction_ref || "";
+  const txnId = extractNagorikGatewayId(payload);
+  if ((!ref && !txnId) || !isNagorikVerifiedPayload(true, payload)) {
+    return json({ success: true, message: "Ignored" });
+  }
+  const pending = await safeFirst(
+    env,
+    "SELECT * FROM pending_deposits WHERE transaction_ref = ? OR nagorik_txn_id = ?",
+    [ref || txnId, txnId || ref]
+  );
+  if (pending && pending.status === "PENDING") {
+    if (txnId && !pending.nagorik_txn_id) {
+      try {
+        await env.DB.prepare("UPDATE pending_deposits SET nagorik_txn_id = ? WHERE transaction_ref = ?")
+          .bind(txnId, pending.transaction_ref).run();
+      } catch (_) {}
+    }
+    await creditPendingDeposit(env, pending);
+  }
+  return json({ success: true, message: "Credited" });
+}
+
+async function creditPendingDeposit(env, pending) {
+  const res = await env.DB.prepare("UPDATE pending_deposits SET status = 'COMPLETED' WHERE transaction_ref = ? AND status = 'PENDING'")
+    .bind(pending.transaction_ref).run();
+  if (res.meta?.changes > 0) {
+    await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?")
+      .bind(pending.amount_bdt, pending.uid).run();
+    await insertTx(env, pending.uid, "DEPOSIT", `Nagorik Pay Deposit (${pending.transaction_ref})`, pending.amount_bdt, true, 0);
+  }
+}
+
+async function handleWithdraw(actor, request, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const { method, walletNumber, amountBdt, pin, bankDetails } = await readJson(request);
+  if (!(await verifyPin(pin, freshActor.pin_salt, freshActor.pin_hash))) return json({ success: false, message: "Invalid PIN" }, 403);
+  const cfg = PLAN_CONFIG[freshActor.active_plan] || PLAN_CONFIG.NONE;
+  const amount = Number(amountBdt || 0);
+  if (freshActor.active_plan === "NONE") return json({ success: false, message: "Activate a plan first" }, 400);
+  if (safeBool(freshActor.plan_expired)) return json({ success: false, message: "Your 30-day plan has expired. Renew plan to unlock withdrawals." }, 400);
+
+  const banks = await getSettingJson(env, "withdraw_banks", { bkashEnabled: true, nagadEnabled: true, redotpayEnabled: true, swiftEnabled: true });
+  const mNorm = String(method || "").trim().toUpperCase();
+  const isBankEnabled =
+    (mNorm.includes("BKASH") && banks.bkashEnabled !== false) ||
+    ((mNorm.includes("NAGAD") || mNorm.includes("NAGOD")) && banks.nagadEnabled !== false) ||
+    (mNorm.includes("REDOTPAY") && banks.redotpayEnabled !== false) ||
+    (mNorm.includes("SWIFT") && banks.swiftEnabled !== false);
+  if (!isBankEnabled) {
+    return json({ success: false, message: "এই ব্যাংক উইথড্র বন্ধ রয়েছে" }, 400);
+  }
+
+  if (amount < cfg.minWithdraw || amount > cfg.maxWithdraw) {
+    return json({ success: false, message: `Withdraw range for ${freshActor.active_plan}: ${cfg.minWithdraw}-${cfg.maxWithdraw} BDT` }, 400);
+  }
+  if (cfg.monthlyLimit !== null && freshActor.monthly_withdrawals_used >= cfg.monthlyLimit) {
+    return json({ success: false, message: "Monthly withdrawal limit reached" }, 400);
+  }
+  const charge = amount <= 1000 ? 20 : amount < 2000 ? 30 : Math.ceil(amount / 1000) * 30;
+  const totalDebit = amount + charge;
+  if (freshActor.balance_bdt < totalDebit) return json({ success: false, message: "Insufficient balance" }, 400);
+
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ?, monthly_withdrawals_used = monthly_withdrawals_used + 1 WHERE uid = ?")
+    .bind(totalDebit, freshActor.uid).run();
+  const wid = `wd_${crypto.randomUUID().slice(0, 10)}`;
+  const bankDetailsStr = bankDetails && typeof bankDetails === "object" ? JSON.stringify(bankDetails) : null;
+  await env.DB.prepare(`
+    INSERT INTO withdrawals (id, uid, method, wallet_number, bank_details_json, gross_amount_bdt, charge_bdt, net_payable_bdt, status, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+  `).bind(wid, freshActor.uid, method, walletNumber, bankDetailsStr, amount, charge, amount, nowIso()).run();
+  await insertTx(env, freshActor.uid, "WITHDRAW", `Withdraw via ${method} (${walletNumber})`, amount, false, charge, "PENDING");
+  await addCompanyProfit(env, "withdrawChargesBdt", charge);
+
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(freshActor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleSendMoney(actor, request, env) {
+  const { receiverUid, amountBdt, pin } = await readJson(request);
+  if (!(await verifyPin(pin, actor.pin_salt, actor.pin_hash))) return json({ success: false, message: "Invalid PIN" }, 403);
+  const amount = Number(amountBdt || 0);
+  if (amount <= 0) return json({ success: false, message: "Invalid amount" }, 400);
+  if (receiverUid === actor.uid) return json({ success: false, message: "Cannot send to yourself" }, 400);
+  const receiver = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(receiverUid).first();
+  if (!receiver) return json({ success: false, message: "Recipient UID not found" }, 404);
+
+  const rates = await getSettingJson(env, "rates_config", { sendMoneyFeeBdt: 10.0 });
+  const fee = Number(rates.sendMoneyFeeBdt ?? 10.0);
+  const totalDebit = amount + fee;
+  if (actor.balance_bdt < totalDebit) return json({ success: false, message: "Insufficient balance" }, 400);
+
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(totalDebit, actor.uid).run();
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(amount, receiver.uid).run();
+  await insertTx(env, actor.uid, "SEND_MONEY", `Sent to ${receiver.uid}`, amount, false, fee);
+  await insertTx(env, receiver.uid, "RECEIVE_MONEY", `Received from ${actor.uid}`, amount, true, 0);
+  await addCompanyProfit(env, "sendMoneyFeesBdt", fee);
+
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleGetTransactions(actor, url, env) {
+  const rows = await safeSelect(env, "SELECT * FROM transactions WHERE uid = ? ORDER BY created_at_iso DESC LIMIT 100", [actor.uid]);
+  return json({
+    success: true,
+    data: rows.map(r => ({
+      id: r.id, uid: r.uid, type: r.type, title: r.title,
+      amountBdt: r.amount_bdt, isCredit: Boolean(r.is_credit), feeBdt: r.fee_bdt,
+      status: r.status, createdAtIso: r.created_at_iso
+    }))
+  });
+}
+
+// ---------------- Quick Actions & Marketplace ----------------
+
+async function handleGetReferrals(actor, env) {
+  const down = await safeSelect(env, "SELECT uid, name, profile_photo_url, active_plan FROM users WHERE referral_code_used = ?", [actor.uid]);
+  const downlineMembers = down.map(u => ({
+    uid: u.uid, name: u.name, photoUrl: u.profile_photo_url, isPlanActive: u.active_plan !== "NONE", generation: 1
+  }));
+  const uplineChain = [];
+  let ref = actor.referral_code_used;
+  for (let g = 1; g <= 3 && ref; g++) {
+    const up = await env.DB.prepare("SELECT uid, name, profile_photo_url, active_plan, referral_code_used FROM users WHERE uid = ?").bind(ref).first();
+    if (!up) break;
+    uplineChain.push({ uid: up.uid, name: up.name, photoUrl: up.profile_photo_url, isPlanActive: up.active_plan !== "NONE", generation: g });
+    ref = up.referral_code_used;
+  }
+  return json({ success: true, data: { myReferralCode: actor.uid, uplineChain, downlineMembers } });
+}
+
+async function handleClaimTarget(actor, url, env) {
+  const targetTypeRaw = (url.searchParams.get("type") || "").toUpperCase();
+  const normalizedType = targetTypeRaw === "STREAK" ? "YEARLY" : targetTypeRaw;
+  const keys = getPeriodKeys();
+  const targetMeta = {
+    DAILY: { key: `DAILY:${keys.dayKey}`, col: "day_key", val: keys.dayKey, req: 5, reward: 100 },
+    WEEKLY: { key: `WEEKLY:${keys.weekKey}`, col: "week_key", val: keys.weekKey, req: 20, reward: 250 },
+    MONTHLY: { key: `MONTHLY:${keys.monthKey}`, col: "month_key", val: keys.monthKey, req: 50, reward: 500 },
+    YEARLY: { key: `YEARLY:${keys.yearKey}`, col: "year_key", val: keys.yearKey, req: 500, reward: 1000 }
+  }[normalizedType];
+  if (!targetMeta) return json({ success: false, message: "Invalid target type" }, 400);
+
+  const countRow = await safeFirst(
+    env,
+    `SELECT COUNT(*) AS cnt FROM referral_verifications WHERE referrer_uid = ? AND ${targetMeta.col} = ?`,
+    [actor.uid, targetMeta.val]
+  );
+  const count = safeInt(countRow?.cnt, 0);
+  if (count < targetMeta.req) {
+    return json({ success: false, message: `Need ${targetMeta.req} verified referrals (${count}/${targetMeta.req})` }, 400);
+  }
+
+  const ins = await env.DB.prepare("INSERT OR IGNORE INTO target_claims (uid, target_type, claimed_at_iso) VALUES (?, ?, ?)")
+    .bind(actor.uid, targetMeta.key, nowIso()).run();
+  if (!ins?.meta?.changes) return json({ success: false, message: "Already claimed for this period" }, 400);
+
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(targetMeta.reward, actor.uid).run();
+  await insertTx(env, actor.uid, "TARGET_BONUS", `${normalizedType} Referral Target Bonus`, targetMeta.reward, true, 0);
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleGetNotices(env) {
+  const rows = await safeSelect(env, "SELECT * FROM notices ORDER BY created_at_iso DESC");
+  return json({
+    success: true,
+    data: rows.map(n => ({
+      id: n.id, title: n.title, bodyText: n.body_text,
+      attachmentUrl: n.attachment_url, attachmentType: n.attachment_type, createdAtIso: n.created_at_iso
+    }))
+  });
+}
+
+async function handleLeaderboard(url, env) {
+  const team = url.searchParams.get("team");
+  const rows = team
+    ? await safeSelect(env, "SELECT uid, name, profile_photo_url, team_name, balance_bdt, active_plan FROM users WHERE role = 'USER' AND team_name = ? ORDER BY balance_bdt DESC LIMIT 50", [team])
+    : await safeSelect(env, "SELECT uid, name, profile_photo_url, team_name, balance_bdt, active_plan FROM users WHERE role = 'USER' ORDER BY balance_bdt DESC LIMIT 50");
+  return json({
+    success: true,
+    data: rows.map((r, i) => ({
+      rank: i + 1, uid: r.uid, name: r.name, photoUrl: r.profile_photo_url,
+      teamName: r.team_name, balanceBdt: safeNum(r.balance_bdt, 0),
+      activePlan: normalizeEnum(r.active_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE")
+    }))
+  });
+}
+
+async function handlePublicTeams(env) {
+  const rows = await safeSelect(env, "SELECT t.*, (SELECT COUNT(*) FROM users u WHERE u.team_name = t.name) AS cnt FROM teams t");
+  return json({
+    success: true,
+    data: rows.map(t => ({
+      id: t.id, name: t.name, leaderUid: t.leader_uid, memberCount: Number(t.cnt || 0),
+      description: String(t.description || ""),
+      teamLink: String(t.team_link || ""),
+      leaderTelegram: String(t.leader_telegram || ""),
+      admin1Telegram: String(t.admin1_telegram || ""),
+      admin2Telegram: String(t.admin2_telegram || "")
+    }))
+  });
+}
+
+async function handleCreateTeam(actor, request, env) {
+  const b = await readJson(request);
+  const teamName = String(b.teamName || "").trim();
+  if (!teamName) return json({ success: false, message: "Team name required" }, 400);
+  const rates = await getSettingJson(env, "rates_config", { teamCreateFeeBdt: 1500.0 });
+  const fee = safeNum(rates.teamCreateFeeBdt, 1500.0);
+  if (actor.balance_bdt < fee) return json({ success: false, message: `${fee} BDT required to create team` }, 400);
+  const id = `team_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare(`
+    INSERT INTO teams (id, name, leader_uid, description, team_link, leader_telegram, admin1_telegram, admin2_telegram, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    id, teamName, actor.uid,
+    String(b.description || "").trim(),
+    String(b.teamLink || "").trim(),
+    String(b.leaderTelegram || "").trim(),
+    String(b.admin1Telegram || "").trim(),
+    String(b.admin2Telegram || "").trim(),
+    nowIso()
+  ).run();
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ?, team_name = ? WHERE uid = ?").bind(fee, teamName, actor.uid).run();
+  await insertTx(env, actor.uid, "TEAM_CREATE", `Created Team ${teamName}`, fee, false, 0);
+  await addCompanyProfit(env, "teamCreationFeesBdt", fee);
+  return json({
+    success: true,
+    data: {
+      id, name: teamName, leaderUid: actor.uid, memberCount: 1,
+      description: String(b.description || "").trim(),
+      teamLink: String(b.teamLink || "").trim(),
+      leaderTelegram: String(b.leaderTelegram || "").trim(),
+      admin1Telegram: String(b.admin1Telegram || "").trim(),
+      admin2Telegram: String(b.admin2Telegram || "").trim()
+    }
+  });
+}
+
+async function handleJoinTeam(actor, request, env) {
+  const { teamName } = await readJson(request);
+  const cleanName = String(teamName || "").trim();
+  if (!cleanName) return json({ success: false, message: "Team name required" }, 400);
+  const team = await safeFirst(env, "SELECT * FROM teams WHERE name = ?", [cleanName]);
+  if (!team) return json({ success: false, message: "Team not found" }, 404);
+  if (actor.team_name === team.name) {
+    return json({ success: true, message: `Already in team ${team.name}`, data: mapUser(actor) });
+  }
+  await env.DB.prepare("UPDATE users SET team_name = ? WHERE uid = ?").bind(team.name, actor.uid).run();
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, message: `Switched to team ${team.name}`, data: mapUser(updated) });
+}
+
+async function handleMyTeamMembers(actor, env) {
+  if (!actor.team_name) return json({ success: true, data: [] });
+  const rows = await safeSelect(
+    env,
+    "SELECT uid, name, profile_photo_url, gender, age, country, active_plan, balance_bdt FROM users WHERE team_name = ? ORDER BY balance_bdt DESC",
+    [actor.team_name]
+  );
+  return json({
+    success: true,
+    data: rows.map(u => ({
+      uid: u.uid, name: u.name, photoUrl: u.profile_photo_url,
+      gender: u.gender, age: u.age, country: u.country,
+      activePlan: normalizeEnum(u.active_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE"),
+      balanceBdt: safeNum(u.balance_bdt, 0)
+    }))
+  });
+}
+
+async function handleSubmitTyping(actor, request, env) {
+  const gate = await requireActivePlan(env, actor);
+  if (gate.error) return gate.error;
+  const freshActor = gate.user;
+  const { articleText } = await readJson(request);
+  const todayKey = nowIso().slice(0, 10);
+  const existing = await safeFirst(
+    env,
+    "SELECT 1 FROM typing_submissions WHERE uid = ? AND substr(created_at_iso, 1, 10) = ?",
+    [freshActor.uid, todayKey]
+  );
+  if (existing) {
+    return json({ success: false, message: "আপনি আজকে ইতিমধ্যে টাইপিং জব জমা দিয়েছেন (দিনে সর্বোচ্চ ১টি)" }, 400);
+  }
+  await env.DB.prepare("INSERT INTO typing_submissions (id, uid, article_text, status, created_at_iso, created_at_ms) VALUES (?, ?, ?, 'PENDING', ?, ?)")
+    .bind(`typ_${crypto.randomUUID().slice(0, 8)}`, freshActor.uid, articleText || "", nowIso(), Date.now()).run();
+  return json({ success: true, message: "Submitted for review" });
+}
+
+async function handleAdViewReward(actor, env) {
+  const gate = await requireActivePlan(env, actor);
+  if (gate.error) return gate.error;
+  const freshActor = gate.user;
+  const cfg = PLAN_CONFIG[freshActor.active_plan] || PLAN_CONFIG.BASIC;
+  const reward = cfg.adReward || 0.10;
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reward, freshActor.uid).run();
+  await insertTx(env, freshActor.uid, "AD_VIEW", `Ad View Reward (${freshActor.active_plan})`, reward, true, 0);
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(freshActor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleRecordAdImpression(url, env) {
+  const adId = String(url.searchParams.get("adId") || "").trim();
+  if (adId) {
+    try {
+      await env.DB.prepare("UPDATE ad_banners SET view_count = view_count + 1 WHERE id = ?").bind(adId).run();
+    } catch (_) {}
+  }
+  return json({ success: true, message: "Recorded" });
+}
+
+async function handleGetSmmPlatforms(env) {
+  const rows = await safeSelect(env, "SELECT * FROM smm_platforms");
+  return json({
+    success: true,
+    data: rows.map(r => mapSmmPlatform({ ...r, avail_emails: 0 }))
+  });
+}
+
+async function handleClaimSmmEmail(_actor, _url, _env) {
+  return json({ success: false, message: "SMM Email option has been disabled." }, 410);
+}
+
+async function handleMyClaimedSmmEmails(_actor, _env) {
+  return json({ success: true, data: [] });
+}
+
+async function handleSubmitSmm(actor, request, env) {
+  const gate = await requireActivePlan(env, actor);
+  if (gate.error) return gate.error;
+  const freshActor = gate.user;
+  const b = await readJson(request);
+  const p = await env.DB.prepare("SELECT * FROM smm_platforms WHERE id = ?").bind(b.platformId).first();
+  if (!p) return json({ success: false, message: "SMM task not found" }, 404);
+  if (safeInt(p.total_slots, 0) > 0) {
+    const slotRes = await env.DB.prepare(
+      "UPDATE smm_platforms SET remaining_slots = remaining_slots - 1 WHERE id = ? AND remaining_slots > 0"
+    ).bind(p.id).run();
+    if (!slotRes.meta?.changes) {
+      return json({ success: false, message: "All slots for this SMM task are filled" }, 400);
+    }
+  }
+  const entries = (b.entries && b.entries.length)
+    ? b.entries
+    : [{ label: "Credential", value: b.credential || "" }, { label: "Password", value: b.password || "" }].filter(e => e.value);
+  await env.DB.prepare(`
+    INSERT INTO smm_submissions (id, platform_id, platform_name, creator_uid, user_uid, user_name, entries_json, reward_price_bdt, status, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+  `).bind(`smsub_${crypto.randomUUID().slice(0, 10)}`, p.id, p.name, p.creator_uid || "", freshActor.uid, freshActor.name, JSON.stringify(entries), p.reward_price_bdt, nowIso()).run();
+  return json({ success: true, message: "SMM submitted" });
+}
+
+async function handleClaimQuiz(actor, request, env) {
+  const gate = await requireActivePlan(env, actor);
+  if (gate.error) return gate.error;
+  const freshActor = gate.user;
+  const cfg = PLAN_CONFIG[freshActor.active_plan] || PLAN_CONFIG.BASIC;
+  const cooldownMs = (cfg.quizHours || 24) * 3600000;
+  const now = Date.now();
+
+  const lastRow = await safeFirst(env, "SELECT COALESCE(MAX(last_attempt_ms), 0) AS last_ms FROM quiz_claims WHERE uid = ?", [freshActor.uid]);
+  const lastAttempt = safeInt(lastRow?.last_ms, 0);
+  if (lastAttempt > 0 && now - lastAttempt < cooldownMs) {
+    const remMin = Math.ceil((cooldownMs - (now - lastAttempt)) / 60000);
+    return json({ success: false, message: `কুইজ লক আছে। আরও ${remMin} মিনিট পর চেষ্টা করুন।` }, 400);
+  }
+
+  const { dateKey, correctCount, rewardBdt, timedOutOrWrong } = await readJson(request);
+  const key = `${dateKey || nowIso().slice(0, 10)}_${now}`;
+
+  if (timedOutOrWrong || Number(correctCount) < 5) {
+    await env.DB.prepare("INSERT OR REPLACE INTO quiz_claims (uid, date_key, reward_bdt, last_attempt_ms) VALUES (?, ?, 0, ?)")
+      .bind(freshActor.uid, `LOCK_${key}`, now).run();
+    return json({
+      success: true,
+      message: "Quiz locked for plan cooldown",
+      data: mapUser(freshActor)
+    });
+  }
+
+  const reward = Math.min(0.50, Number(rewardBdt || 0.50));
+  await env.DB.prepare("INSERT INTO quiz_claims (uid, date_key, reward_bdt, last_attempt_ms) VALUES (?, ?, ?, ?)")
+    .bind(freshActor.uid, key, reward, now).run();
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reward, freshActor.uid).run();
+  await insertTx(env, freshActor.uid, "QUIZ_REWARD", `Quiz Job 5/5 (${dateKey || "Passed"})`, reward, true, 0);
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(freshActor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleJobFeed(url, env) {
+  await runLazyAutoSweeps(env);
+  const cat = url.searchParams.get("categoryId");
+  const jobsRes = cat
+    ? await safeSelect(env, "SELECT * FROM micro_jobs WHERE status = 'APPROVED' AND category_id = ?", [cat])
+    : await safeSelect(env, "SELECT * FROM micro_jobs WHERE status = 'APPROVED'");
+  const adsRes = await safeSelect(env, "SELECT * FROM ad_banners WHERE status = 'ACTIVE'");
+  const drvRes = await safeSelect(env, "SELECT * FROM drive_offers");
+  const topRes = await safeSelect(env, "SELECT * FROM topup_packages");
+  const catRows = await safeSelect(env, "SELECT * FROM marketplace_categories WHERE target_type = 'JOB'");
+  const categories = catRows.length
+    ? catRows.map(c => ({ id: c.id, name: c.name }))
+    : [
+        { id: "social", name: "Social Tasks" },
+        { id: "app", name: "App Testing" },
+        { id: "review", name: "Reviews" },
+        { id: "signup", name: "Signups" }
+      ];
+  return json({
+    success: true,
+    data: {
+      categories,
+      jobs: jobsRes.map(mapJob),
+      publisherAds: adsRes.map(mapAd),
+      driveOffers: drvRes.map(mapDrive),
+      topUpPackages: topRes.map(mapTopUp)
+    }
+  });
+}
+
+async function handleCreateMicroJob(actor, request, env) {
+  const b = await readJson(request);
+  const base = Number(b.pricePerSlotBdt) * Number(b.totalSlots);
+  const rates = await getSettingJson(env, "rates_config", { jobPostFeeRate: 0.10 });
+  const feeRate = safeNum(rates.jobPostFeeRate, 0.10);
+  const fee = base * feeRate;
+  const total = base + fee;
+  if (actor.balance_bdt < total) return json({ success: false, message: "Insufficient balance" }, 400);
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(total, actor.uid).run();
+  const catRow = await safeFirst(env, "SELECT name FROM marketplace_categories WHERE id = ?", [b.categoryId || "social"]);
+  const catName = catRow?.name || b.categoryName || b.categoryId || "General";
+  const regionType = String(b.regionType || "LOCAL").toUpperCase() === "INTERNATIONAL" ? "INTERNATIONAL" : "LOCAL";
+  const proofFieldsJson = JSON.stringify(Array.isArray(b.proofFields) ? b.proofFields : []);
+  const id = `job_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare(`
+    INSERT INTO micro_jobs (id, publisher_uid, title, description, category_id, category_name, thumbnails_json, proof_fields_json, price_per_slot_bdt, total_slots, remaining_slots, status, region_type, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+  `).bind(id, actor.uid, b.title, b.description, b.categoryId || "social", catName, JSON.stringify(b.thumbnails || []), proofFieldsJson, b.pricePerSlotBdt, b.totalSlots, b.totalSlots, regionType, Date.now()).run();
+  await insertTx(env, actor.uid, "JOB_POST", `Posted Job: ${b.title}`, base, false, fee);
+  await addCompanyProfit(env, "jobPostFeesBdt", fee);
+  const created = await env.DB.prepare("SELECT * FROM micro_jobs WHERE id = ?").bind(id).first();
+  return json({ success: true, data: mapJob(created) });
+}
+
+async function handleSubmitMicroJob(actor, request, env) {
+  const gate = await requireActivePlan(env, actor);
+  if (gate.error) return gate.error;
+  const freshActor = gate.user;
+  const b = await readJson(request);
+  const job = await env.DB.prepare("SELECT * FROM micro_jobs WHERE id = ?").bind(b.jobId).first();
+  if (!job || job.remaining_slots <= 0) return json({ success: false, message: "No slots remaining" }, 400);
+  const upd = await env.DB.prepare("UPDATE micro_jobs SET remaining_slots = remaining_slots - 1 WHERE id = ? AND remaining_slots > 0")
+    .bind(job.id).run();
+  if (!upd.meta?.changes) return json({ success: false, message: "No slots remaining" }, 400);
+  const subId = `jsub_${crypto.randomUUID().slice(0, 8)}`;
+  const now = Date.now();
+  const entriesJson = JSON.stringify(Array.isArray(b.proofEntries) ? b.proofEntries : []);
+  await env.DB.prepare("INSERT INTO job_submissions (id, job_id, worker_uid, proof_text, proof_media_url, proof_entries_json, status, created_at_iso, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)")
+    .bind(subId, job.id, freshActor.uid, b.proofText || "", bVal(b.proofMediaUrl), entriesJson, nowIso(), now).run();
+  if (job.publisher_uid) {
+    await createNotification(env, job.publisher_uid, "নতুন জব সাবমিশন", `${freshActor.name || freshActor.uid} আপনার '${job.title}' জবে প্রুফ জমা দিয়েছেন।`, "JOB_SUBMISSION", subId);
+  }
+  return json({ success: true, message: "Submitted for publisher review" });
+}
+
+async function handleMobileRecharge(actor, request, env) {
+  const b = await readJson(request);
+  const amount = Number(b.amountBdt || 0);
+  if (actor.balance_bdt < amount) return json({ success: false, message: "Insufficient balance" }, 400);
+  let cashback = 0;
+  if (b.driveOfferId) {
+    const drv = await env.DB.prepare("SELECT * FROM drive_offers WHERE id = ?").bind(b.driveOfferId).first();
+    if (drv) cashback = Number(drv.commission_profit_bdt || 0);
+  }
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(amount, actor.uid).run();
+  await env.DB.prepare(`
+    INSERT INTO recharge_topups (id, uid, request_type, operator_or_game, target_number_or_game_uid, amount_bdt, cashback_bdt, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')
+  `).bind(`rc_${crypto.randomUUID().slice(0, 8)}`, actor.uid, b.driveOfferId ? "DRIVE_OFFER" : "MOBILE_RECHARGE", b.operatorName, b.mobileNumber, amount, cashback).run();
+  await insertTx(env, actor.uid, "MOBILE_RECHARGE", `${b.operatorName} (${b.mobileNumber})`, amount, false, 0, "PENDING");
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleGameTopUp(actor, request, env) {
+  const b = await readJson(request);
+  const pkg = await env.DB.prepare("SELECT * FROM topup_packages WHERE id = ?").bind(b.packageId).first();
+  if (!pkg) return json({ success: false, message: "TopUp package not found" }, 404);
+  if (actor.balance_bdt < pkg.price_bdt) return json({ success: false, message: "Insufficient balance" }, 400);
+  const netCost = pkg.price_bdt - pkg.cashback_bdt;
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(netCost, actor.uid).run();
+  await env.DB.prepare(`
+    INSERT INTO recharge_topups (id, uid, request_type, operator_or_game, target_number_or_game_uid, amount_bdt, cashback_bdt, status)
+    VALUES (?, ?, 'GAME_TOPUP', ?, ?, ?, ?, 'PENDING')
+  `).bind(`gt_${crypto.randomUUID().slice(0, 8)}`, actor.uid, `${b.gameName} ${pkg.diamonds_label}`, b.playerGameUid, pkg.price_bdt, pkg.cashback_bdt).run();
+  await insertTx(env, actor.uid, "GAME_TOPUP", `${b.gameName} (${b.playerGameUid})`, pkg.price_bdt, false, 0, "PENDING");
+  if (pkg.cashback_bdt > 0) await insertTx(env, actor.uid, "CASHBACK", `TopUp Cashback`, pkg.cashback_bdt, true, 0);
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleResellingFeed(url, env) {
+  await runLazyAutoSweeps(env);
+  const cat = url.searchParams.get("category");
+  const code = url.searchParams.get("code");
+  let rows = await safeSelect(
+    env,
+    `SELECT p.*, COALESCE(NULLIF(u.organization_name, ''), u.name, '') AS pub_org_name,
+      COALESCE(NULLIF(u.organization_photo_url, ''), u.profile_photo_url) AS pub_org_photo
+     FROM resell_products p LEFT JOIN users u ON p.publisher_uid = u.uid WHERE p.status = 'APPROVED'`
+  );
+  let prods = rows.map(mapProduct);
+  if (cat) prods = prods.filter(p => p.category.toLowerCase() === cat.toLowerCase());
+  if (code) prods = prods.filter(p => p.productCode.toLowerCase().includes(code.toLowerCase()) || p.title.toLowerCase().includes(code.toLowerCase()));
+  const banners = (await safeSelect(env, "SELECT * FROM home_banners")).map(r => ({ id: r.id, imageUrl: r.image_url, title: r.title, targetUrl: r.target_url || null }));
+  const ads = (await safeSelect(env, "SELECT * FROM ad_banners WHERE status = 'ACTIVE'")).map(mapAd);
+  const catRows = await safeSelect(env, "SELECT name FROM marketplace_categories WHERE target_type = 'PRODUCT'");
+  const categories = [...new Set([...catRows.map(c => c.name), ...rows.map(r => r.category)].filter(Boolean))];
+  return json({ success: true, data: { banners, ads, categories, products: prods } });
+}
+
+async function handlePlaceResellOrder(actor, request, env) {
+  const gate = await requireActivePlan(env, actor);
+  if (gate.error) return gate.error;
+  const freshActor = gate.user;
+  const b = await readJson(request);
+  const p = await env.DB.prepare("SELECT * FROM resell_products WHERE id = ?").bind(b.productId).first();
+  if (!p || p.stock_slots <= 0) return json({ success: false, message: "Product out of stock" }, 400);
+  const adminPrice = safeNum(p.admin_price_bdt, 0);
+  const resellPrice = Math.max(adminPrice, safeNum(p.resell_price_bdt, 0));
+  const commission = Math.max(0, resellPrice - adminPrice);
+  if (freshActor.balance_bdt < resellPrice) {
+    return json({ success: false, message: `Insufficient balance (${resellPrice} BDT required)` }, 400);
+  }
+  const stockRes = await env.DB.prepare("UPDATE resell_products SET stock_slots = stock_slots - 1 WHERE id = ? AND stock_slots > 0").bind(p.id).run();
+  if (!stockRes?.meta?.changes) return json({ success: false, message: "Product out of stock" }, 400);
+
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(resellPrice, freshActor.uid).run();
+  if (p.publisher_uid) {
+    await env.DB.prepare("UPDATE users SET pending_balance_bdt = pending_balance_bdt + ? WHERE uid = ?").bind(adminPrice, p.publisher_uid).run();
+  }
+  const oid = `ord_${crypto.randomUUID().slice(0, 8)}`;
+  const iso = nowIso();
+  const now = Date.now();
+  const fullAddr = b.customerAddress || [b.customerVillage, b.customerUpazila, b.customerDistrict, b.customerDivision, b.customerCountry].filter(Boolean).join(", ");
+  await env.DB.prepare(`
+    INSERT INTO resell_orders (id, product_code, product_title, buyer_uid, customer_name, customer_mobile, customer_address, customer_email,
+      customer_village, customer_upazila, customer_district, customer_division, customer_country, customer_gender, selected_variants_json,
+      paid_bdt, cashback_credited_bdt, held_released, status, created_at_iso, created_at_ms, publisher_uid, admin_price_bdt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PENDING', ?, ?, ?, ?)
+  `).bind(
+    oid, p.product_code, p.title, freshActor.uid, b.customerName, b.customerMobile, fullAddr, bVal(b.customerEmail),
+    String(b.customerVillage || ""), String(b.customerUpazila || ""), String(b.customerDistrict || ""),
+    String(b.customerDivision || ""), String(b.customerCountry || ""), String(b.customerGender || ""),
+    JSON.stringify(Array.isArray(b.selectedVariants) ? b.selectedVariants : []),
+    resellPrice, commission, iso, now, p.publisher_uid || "", adminPrice
+  ).run();
+  await insertTx(env, freshActor.uid, "RESELL_ORDER", `Order ${p.title} (Escrow)`, resellPrice, false, 0, "PENDING");
+  if (p.publisher_uid) {
+    await createNotification(env, p.publisher_uid, "নতুন রিসেলিং অর্ডার", `${p.title} অর্ডার এসেছে (${adminPrice} BDT পেন্ডিং ব্যালেন্সে যোগ হয়েছে)। ৫ দিনের মধ্যে ডেলিভারি নিশ্চিত করুন।`, "RESELL_ORDER", oid);
+  }
+  return json({
+    success: true,
+    data: {
+      id: oid, productCode: p.product_code, productTitle: p.title, buyerUid: freshActor.uid,
+      customerName: b.customerName, customerMobile: b.customerMobile, customerAddress: fullAddr,
+      customerEmail: b.customerEmail || null,
+      customerVillage: b.customerVillage || "", customerUpazila: b.customerUpazila || "",
+      customerDistrict: b.customerDistrict || "", customerDivision: b.customerDivision || "",
+      customerCountry: b.customerCountry || "", customerGender: b.customerGender || "",
+      selectedVariants: Array.isArray(b.selectedVariants) ? b.selectedVariants : [],
+      paidBdt: resellPrice, cashbackCreditedBdt: 0,
+      status: "PENDING", createdAtIso: iso, publisherUid: p.publisher_uid || "", adminPriceBdt: adminPrice
+    }
+  });
+}
+
+async function handleMyResellOrders(actor, env) {
+  await runLazyAutoSweeps(env);
+  const rows = await safeSelect(
+    env,
+    `SELECT o.*, COALESCE(NULLIF(o.publisher_uid, ''), p.publisher_uid, '') AS eff_pub_uid,
+      COALESCE(NULLIF(o.admin_price_bdt, 0), p.admin_price_bdt, o.paid_bdt) AS eff_admin_price
+     FROM resell_orders o LEFT JOIN resell_products p ON o.product_code = p.product_code
+     WHERE o.buyer_uid = ? ORDER BY o.created_at_iso DESC`,
+    [actor.uid]
+  );
+  return json({
+    success: true,
+    data: rows.map(o => ({
+      id: o.id, productCode: o.product_code, productTitle: o.product_title, buyerUid: o.buyer_uid,
+      customerName: o.customer_name, customerMobile: o.customer_mobile, customerAddress: o.customer_address,
+      customerEmail: o.customer_email,
+      customerVillage: o.customer_village || "", customerUpazila: o.customer_upazila || "",
+      customerDistrict: o.customer_district || "", customerDivision: o.customer_division || "",
+      customerCountry: o.customer_country || "", customerGender: o.customer_gender || "",
+      selectedVariants: safeParseJson(o.selected_variants_json, []),
+      paidBdt: safeNum(o.paid_bdt, 0),
+      cashbackCreditedBdt: o.status === "DELIVERED" || o.status === "CONFIRMED" ? safeNum(o.cashback_credited_bdt, 0) : 0,
+      status: o.status, createdAtIso: o.created_at_iso,
+      publisherUid: o.eff_pub_uid || "", adminPriceBdt: safeNum(o.eff_admin_price, 0)
+    }))
+  });
+}
+
+async function handleGetPublisherChat(actor, url, env) {
+  const buyerUid = String(url.searchParams.get("buyerUid") || "").trim();
+  const publisherUid = String(url.searchParams.get("publisherUid") || "").trim();
+  if (!buyerUid || !publisherUid) return json({ success: false, message: "Buyer and Publisher UIDs required" }, 400);
+  if (actor.uid !== buyerUid && actor.uid !== publisherUid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) {
+    return forbidden();
+  }
+  const rows = await safeSelect(
+    env,
+    "SELECT * FROM publisher_chats WHERE buyer_uid = ? AND publisher_uid = ? ORDER BY created_at_iso ASC LIMIT 120",
+    [buyerUid, publisherUid]
+  );
+  return json({
+    success: true,
+    data: rows.map(m => ({
+      id: m.id, contextId: m.context_id || "", buyerUid: m.buyer_uid, publisherUid: m.publisher_uid,
+      senderUid: m.sender_uid, senderName: m.sender_name || "", messageType: m.message_type || "TEXT",
+      content: m.content || "", voiceDurationSec: safeInt(m.voice_duration_sec, 0), createdAtIso: m.created_at_iso
+    }))
+  });
+}
+
+async function handleSendPublisherChat(actor, request, env) {
+  let freshActor = actor;
+  if (normalizeEnum(actor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER") === "USER") {
+    const gate = await requireActivePlan(env, actor);
+    if (gate.error) return gate.error;
+    freshActor = gate.user;
+  }
+  const b = await readJson(request);
+  const buyerUid = String(b.buyerUid || "").trim();
+  const publisherUid = String(b.publisherUid || "").trim();
+  if (!buyerUid || !publisherUid || !b.content) return json({ success: false, message: "Invalid chat message" }, 400);
+  if (freshActor.uid !== buyerUid && freshActor.uid !== publisherUid && !["ADMIN", "SUPER_ADMIN"].includes(freshActor.role)) {
+    return forbidden();
+  }
+  const id = `pchat_${crypto.randomUUID().slice(0, 10)}`;
+  const iso = nowIso();
+  const mType = b.messageType === "VOICE" ? "VOICE" : "TEXT";
+  const dur = safeInt(b.voiceDurationSec, 0);
+  await env.DB.prepare(`
+    INSERT INTO publisher_chats (id, context_id, buyer_uid, publisher_uid, sender_uid, sender_name, message_type, content, voice_duration_sec, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(id, b.contextId || "", buyerUid, publisherUid, freshActor.uid, freshActor.name || freshActor.uid, mType, b.content, dur, iso).run();
+  return json({
+    success: true,
+    data: {
+      id, contextId: b.contextId || "", buyerUid, publisherUid,
+      senderUid: freshActor.uid, senderName: freshActor.name || freshActor.uid,
+      messageType: mType, content: b.content, voiceDurationSec: dur, createdAtIso: iso
+    }
+  });
+}
+
+async function handleSubmitTicket(actor, request, env) {
+  const b = await readJson(request);
+  await env.DB.prepare("INSERT INTO support_tickets (id, uid, type, title, description, telegram_username, status) VALUES (?, ?, ?, ?, ?, ?, 'OPEN')")
+    .bind(`tkt_${crypto.randomUUID().slice(0, 8)}`, actor.uid, b.type || "SUPPORT", b.title || "", b.description || "", b.telegramUsername || "").run();
+  return json({ success: true, message: "Submitted" });
+}
+
+async function handleSubmitFeedback(actor, request, env) {
+  const b = await readJson(request);
+  await env.DB.prepare("INSERT INTO feedbacks (id, uid, stars, comment, created_at_iso) VALUES (?, ?, ?, ?, ?)")
+    .bind(`fb_${crypto.randomUUID().slice(0, 8)}`, actor.uid, Number(b.stars || 5), b.comment || "", nowIso()).run();
+  return json({ success: true, message: "Saved" });
+}
+
+// ---------------- Publisher ----------------
+
+async function handlePublisherDashboard(actor, env) {
+  await runLazyAutoSweeps(env);
+  const freshActor = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first() || actor;
+  const jobs = (await safeSelect(env, "SELECT * FROM micro_jobs WHERE publisher_uid = ?", [freshActor.uid])).map(mapJob);
+  const ads = (await safeSelect(env, "SELECT * FROM ad_banners WHERE publisher_uid = ?", [freshActor.uid])).map(mapAd);
+  const prods = (await safeSelect(env, "SELECT * FROM resell_products WHERE publisher_uid = ?", [freshActor.uid])).map(mapProduct);
+  const orderRows = await safeSelect(
+    env,
+    `SELECT o.*, COALESCE(NULLIF(o.publisher_uid, ''), p.publisher_uid, '') AS eff_pub_uid,
+      COALESCE(NULLIF(o.admin_price_bdt, 0), p.admin_price_bdt, o.paid_bdt) AS eff_admin_price
+     FROM resell_orders o LEFT JOIN resell_products p ON o.product_code = p.product_code
+     WHERE o.publisher_uid = ? OR p.publisher_uid = ?
+     ORDER BY o.created_at_iso DESC LIMIT 100`,
+    [freshActor.uid, freshActor.uid]
+  );
+  const orders = orderRows.map(o => ({
+    id: o.id, productCode: o.product_code, productTitle: o.product_title, buyerUid: o.buyer_uid,
+    customerName: o.customer_name, customerMobile: o.customer_mobile, customerAddress: o.customer_address,
+    customerEmail: o.customer_email,
+    customerVillage: o.customer_village || "", customerUpazila: o.customer_upazila || "",
+    customerDistrict: o.customer_district || "", customerDivision: o.customer_division || "",
+    customerCountry: o.customer_country || "", customerGender: o.customer_gender || "",
+    selectedVariants: safeParseJson(o.selected_variants_json, []),
+    paidBdt: safeNum(o.paid_bdt, 0), cashbackCreditedBdt: safeNum(o.cashback_credited_bdt, 0),
+    status: o.status, createdAtIso: o.created_at_iso,
+    publisherUid: o.eff_pub_uid || freshActor.uid, adminPriceBdt: safeNum(o.eff_admin_price, 0)
+  }));
+  const subRows = await safeSelect(
+    env,
+    `SELECT s.*, j.title AS job_title, j.publisher_uid AS job_pub_uid, j.price_per_slot_bdt AS reward_bdt,
+      COALESCE(u.name, '') AS worker_name
+     FROM job_submissions s
+     INNER JOIN micro_jobs j ON s.job_id = j.id
+     LEFT JOIN users u ON s.worker_uid = u.uid
+     WHERE j.publisher_uid = ?
+     ORDER BY s.created_at_iso DESC LIMIT 120`,
+    [freshActor.uid]
+  );
+  const myJobSubmissions = subRows.map(s => ({
+    id: s.id, jobId: s.job_id, jobTitle: s.job_title || "", publisherUid: s.job_pub_uid || freshActor.uid,
+    workerUid: s.worker_uid, workerName: s.worker_name || "", proofText: s.proof_text || "",
+    proofMediaUrl: s.proof_media_url || null,
+    proofEntries: safeParseJson(s.proof_entries_json, []),
+    rewardBdt: safeNum(s.reward_bdt, 0),
+    status: s.status || "PENDING", createdAtIso: s.created_at_iso || ""
+  }));
+  const allCats = (await safeSelect(env, "SELECT * FROM marketplace_categories")).map(c => ({
+    id: c.id, targetType: c.target_type, name: c.name
+  }));
+  return json({
+    success: true,
+    data: {
+      profile: mapUser(freshActor),
+      myJobs: jobs,
+      myAds: ads,
+      myProducts: prods,
+      myOrders: orders,
+      myJobSubmissions,
+      jobCategories: allCats.filter(c => c.targetType === "JOB"),
+      productCategories: allCats.filter(c => c.targetType === "PRODUCT")
+    }
+  });
+}
+
+async function handlePublisherReviewJobSubmission(actor, request, env) {
+  const b = await readJson(request);
+  const sub = await safeFirst(
+    env,
+    `SELECT s.*, j.publisher_uid, j.title AS job_title, j.price_per_slot_bdt, j.total_slots
+     FROM job_submissions s INNER JOIN micro_jobs j ON s.job_id = j.id WHERE s.id = ?`,
+    [b.targetId]
+  );
+  if (!sub) return json({ success: false, message: "Submission not found" }, 404);
+  if (sub.publisher_uid !== actor.uid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
+  if (sub.status !== "PENDING") return json({ success: false, message: "Already reviewed" }, 400);
+
+  const nextStatus = b.status === "APPROVED" ? "APPROVED" : "REJECTED";
+  const upd = await env.DB.prepare("UPDATE job_submissions SET status = ? WHERE id = ? AND status = 'PENDING'")
+    .bind(nextStatus, sub.id).run();
+  if (!upd?.meta?.changes) return json({ success: false, message: "Already reviewed" }, 400);
+
+  if (nextStatus === "APPROVED") {
+    await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(sub.price_per_slot_bdt, sub.worker_uid).run();
+    await insertTx(env, sub.worker_uid, "MICRO_JOB_REWARD", `Task Approved: ${sub.job_title}`, sub.price_per_slot_bdt, true, 0);
+    await createNotification(env, sub.worker_uid, "জব অনুমোদিত হয়েছে", `আপনার '${sub.job_title}' কাজটি অনুমোদিত হয়েছে (${sub.price_per_slot_bdt} BDT)।`, "JOB_APPROVED", sub.id);
+  } else {
+    await env.DB.prepare("UPDATE micro_jobs SET remaining_slots = MIN(total_slots, remaining_slots + 1) WHERE id = ?")
+      .bind(sub.job_id).run();
+    await createNotification(env, sub.worker_uid, "জব বাতিল হয়েছে", `আপনার '${sub.job_title}' প্রুফটি গ্রহণ করা হয়নি।`, "JOB_REJECTED", sub.id);
+  }
+  return json({ success: true, message: `Submission ${nextStatus}` });
+}
+
+async function handlePublisherConfirmOrder(actor, request, env) {
+  const b = await readJson(request);
+  const order = await safeFirst(
+    env,
+    `SELECT o.*, COALESCE(NULLIF(o.publisher_uid, ''), p.publisher_uid, '') AS eff_pub_uid,
+      COALESCE(NULLIF(o.admin_price_bdt, 0), p.admin_price_bdt, o.paid_bdt) AS eff_admin_price
+     FROM resell_orders o LEFT JOIN resell_products p ON o.product_code = p.product_code WHERE o.id = ?`,
+    [b.targetId]
+  );
+  if (!order) return json({ success: false, message: "Order not found" }, 404);
+  if (order.eff_pub_uid !== actor.uid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
+  if (order.status !== "PENDING") return json({ success: false, message: "Order already finalized" }, 400);
+
+  const reqStatus = String(b.status || "").toUpperCase();
+  const isDelivery = reqStatus === "DELIVERED" || reqStatus === "CONFIRMED" || reqStatus === "APPROVED";
+  const pubUid = order.eff_pub_uid || actor.uid;
+  const adminPrice = safeNum(order.eff_admin_price, 0);
+  const commission = safeNum(order.cashback_credited_bdt, 0);
+
+  if (isDelivery) {
+    const upd = await env.DB.prepare("UPDATE resell_orders SET status = 'DELIVERED', held_released = 1 WHERE id = ? AND status = 'PENDING'")
+      .bind(order.id).run();
+    if (!upd?.meta?.changes) return json({ success: false, message: "Order already finalized" }, 400);
+
+    if (pubUid && adminPrice > 0) {
+      await env.DB.prepare("UPDATE users SET pending_balance_bdt = MAX(0, pending_balance_bdt - ?), balance_bdt = balance_bdt + ? WHERE uid = ?")
+        .bind(adminPrice, adminPrice, pubUid).run();
+      await insertTx(env, pubUid, "RESELL_ESCROW_RELEASE", `Product Delivered (${order.product_code})`, adminPrice, true, 0);
+    }
+    if (commission > 0) {
+      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(commission, order.buyer_uid).run();
+      await insertTx(env, order.buyer_uid, "CASHBACK", `Reselling Profit (${order.product_code})`, commission, true, 0);
+    }
+    await createNotification(env, order.buyer_uid, "পণ্য ডেলিভারি সম্পন্ন", `আপনার '${order.product_title}' অর্ডারটি ডেলিভারি হয়েছে এবং প্রফিট (${commission} BDT) ব্যালেন্সে যোগ হয়েছে।`, "RESELL_DELIVERED", order.id);
+    return json({ success: true, message: "Product delivered; escrow and buyer profit released" });
+  } else {
+    const upd = await env.DB.prepare("UPDATE resell_orders SET status = 'REJECTED', held_released = 1 WHERE id = ? AND status = 'PENDING'")
+      .bind(order.id).run();
+    if (!upd?.meta?.changes) return json({ success: false, message: "Order already finalized" }, 400);
+
+    if (pubUid && adminPrice > 0) {
+      await env.DB.prepare("UPDATE users SET pending_balance_bdt = MAX(0, pending_balance_bdt - ?) WHERE uid = ?")
+        .bind(adminPrice, pubUid).run();
+    }
+    const refund = safeNum(order.paid_bdt, 0);
+    if (refund > 0) {
+      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(refund, order.buyer_uid).run();
+      await insertTx(env, order.buyer_uid, "RESELL_REFUND", `Order Refund (${order.product_code})`, refund, true, 0);
+    }
+    await env.DB.prepare("UPDATE resell_products SET stock_slots = stock_slots + 1 WHERE product_code = ?").bind(order.product_code).run();
+    await createNotification(env, order.buyer_uid, "অর্ডার বাতিল ও রিফান্ড", `আপনার '${order.product_title}' অর্ডারটি বাতিল হয়ে ${refund} BDT রিফান্ড করা হয়েছে।`, "RESELL_REFUND", order.id);
+    return json({ success: true, message: "Order rejected and buyer refunded" });
+  }
+}
+
+function resolveAdPackage(packageCode) {
+  const code = String(packageCode || "").trim().toUpperCase();
+  const presets = {
+    FREE: { price: 0, hours: 168, days: 7 },
+    HOURS_12: { price: 100, hours: 12, days: 1 },
+    DAY_1: { price: 200, hours: 24, days: 1 },
+    ONE_DAY: { price: 200, hours: 24, days: 1 },
+    WEEK_1: { price: 500, hours: 168, days: 7 },
+    TEN_DAYS: { price: 300, hours: 240, days: 10 },
+    DAYS_15: { price: 1000, hours: 360, days: 15 },
+    FIFTEEN_DAYS: { price: 1000, hours: 360, days: 15 },
+    MONTH_1: { price: 2000, hours: 720, days: 30 },
+    ONE_MONTH: { price: 2000, hours: 720, days: 30 },
+    ONE_YEAR: { price: 5000, hours: 8760, days: 365 }
+  };
+  if (presets[code]) return presets[code];
+  const m = /^MONTHS_(\d+)$/.exec(code);
+  if (m) {
+    const months = Math.max(1, Math.min(36, parseInt(m[1], 10)));
+    return {
+      price: 2000 + Math.max(0, months - 1) * 1000,
+      hours: months * 720,
+      days: months * 30
+    };
+  }
+  return { price: 200, hours: 24, days: 1 };
+}
+
+async function handleCreateAd(actor, request, env) {
+  const b = await readJson(request);
+  const pkg = resolveAdPackage(b.packageCode);
+  if (pkg.price > 0 && actor.balance_bdt < pkg.price) {
+    return json({ success: false, message: `Insufficient balance (${pkg.price} BDT required)` }, 400);
+  }
+  if (pkg.price > 0) {
+    await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(pkg.price, actor.uid).run();
+    await insertTx(env, actor.uid, "AD_POST", `Sponsored Ad (${b.packageCode || "DAY_1"})`, pkg.price, false, 0);
+    await addCompanyProfit(env, "adRevenueBdt", pkg.price);
+  }
+  const id = `ad_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare(`
+    INSERT INTO ad_banners (id, publisher_uid, media_url, is_video, title, duration_days, duration_hours, status, target_url, view_count, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, 0, ?)
+  `).bind(id, actor.uid, b.mediaUrl, b.isVideo ? 1 : 0, b.title, pkg.days, pkg.hours, bVal(b.targetUrl), Date.now()).run();
+  const created = await env.DB.prepare("SELECT * FROM ad_banners WHERE id = ?").bind(id).first();
+  return json({ success: true, data: mapAd(created) });
+}
+
+async function handleCreateProduct(actor, request, env) {
+  const b = await readJson(request);
+  const adminPrice = safeNum(b.adminPriceBdt, 0);
+  const resellPrice = safeNum(b.resellPriceBdt, 0);
+  if (adminPrice <= 0 || resellPrice < adminPrice) {
+    return json({ success: false, message: "Resell price must be >= Publisher (Admin) price" }, 400);
+  }
+  const fee = Math.round(adminPrice * 0.10 * 100) / 100;
+  if (actor.balance_bdt < fee) return json({ success: false, message: `${fee.toFixed(2)} BDT (10%) placement fee required` }, 400);
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(fee, actor.uid).run();
+  const id = `prod_${crypto.randomUUID().slice(0, 8)}`;
+  const code = `FL-${Math.floor(100 + Math.random() * 900)}`;
+  const regionType = String(b.regionType || "LOCAL").toUpperCase() === "INTERNATIONAL" ? "INTERNATIONAL" : "LOCAL";
+  const variantsJson = JSON.stringify(Array.isArray(b.variants) ? b.variants : []);
+  await env.DB.prepare(`
+    INSERT INTO resell_products (id, product_code, publisher_uid, title, description, category, images_json, variants_json, admin_price_bdt, resell_price_bdt, stock_slots, region_type, status, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+  `).bind(id, code, actor.uid, b.title, b.description, b.category, JSON.stringify(b.images || []), variantsJson, adminPrice, resellPrice, safeInt(b.stockSlots, 1), regionType, Date.now()).run();
+  await insertTx(env, actor.uid, "PRODUCT_POST", `Product Placement Fee (${code}, 10%)`, fee, false, 0);
+  await addCompanyProfit(env, "productPostFeesBdt", fee);
+  const created = await env.DB.prepare("SELECT * FROM resell_products WHERE id = ?").bind(id).first();
+  return json({ success: true, data: mapProduct(created) });
+}
+
+// ---------------- Discover E2E, Stories, Admins, Groups & P2P Calls ----------------
+
+function isPremiumOrStaff(user) {
+  const role = normalizeEnum(user.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  if (["ADMIN", "SUPER_ADMIN", "MODERATOR"].includes(role)) return true;
+  const plan = normalizeEnum(user.active_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE");
+  return plan === "PREMIUM" && !safeBool(user.plan_expired);
+}
+
+async function handlePublishE2EKey(actor, request, env) {
+  const { publicKeyBase64 } = await readJson(request);
+  await env.DB.prepare("UPDATE users SET e2e_public_key = ? WHERE uid = ?").bind(publicKeyBase64 || "", actor.uid).run();
+  return json({ success: true, message: "E2E key published" });
+}
+
+async function handleLookupPeer(actor, url, env) {
+  const uid = String(url.searchParams.get("uid") || "").trim();
+  const u = await env.DB.prepare("SELECT uid, name, role, profile_photo_url, e2e_public_key, active_plan FROM users WHERE uid = ?").bind(uid).first();
+  if (!u) return json({ success: false, message: "UID not found" }, 404);
+  if (actor.role === "USER" && normalizeEnum(u.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER") === "USER") {
+    return json({ success: false, message: "সাধারণ ব্যবহারকারীরা একে অপরের সাথে সরাসরি চ্যাট করতে পারবেন না" }, 403);
+  }
+  return json({
+    success: true,
+    data: {
+      uid: u.uid, name: u.name, photoUrl: u.profile_photo_url,
+      publicKeyBase64: u.e2e_public_key || "", activePlan: u.active_plan, role: u.role || "USER"
+    }
+  });
+}
+
+async function handleGetDiscoverAdmins(env) {
+  const rows = await safeSelect(
+    env,
+    "SELECT uid, name, profile_photo_url, e2e_public_key, active_plan, role FROM users WHERE role IN ('ADMIN', 'SUPER_ADMIN') AND account_status = 'ACTIVE' ORDER BY serial_number ASC"
+  );
+  return json({
+    success: true,
+    data: rows.map(u => ({
+      uid: u.uid, name: `${u.name} (${u.role === "SUPER_ADMIN" ? "Super Admin" : "Admin"})`,
+      photoUrl: u.profile_photo_url, publicKeyBase64: u.e2e_public_key || "", activePlan: u.active_plan || "PREMIUM"
+    }))
+  });
+}
+
+async function handleSendRelay(actor, request, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const b = await readJson(request);
+  const recipient = await safeFirst(env, "SELECT uid, role FROM users WHERE uid = ?", [b.recipientUid]);
+  if (!recipient) return json({ success: false, message: "Recipient UID not found" }, 404);
+  const actorRole = normalizeEnum(freshActor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  const recipRole = normalizeEnum(recipient.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  if (actorRole === "USER") {
+    if (recipRole === "USER") {
+      return json({ success: false, message: "ব্যবহারকারীরা একে অপরকে মেসেজ পাঠাতে পারবেন না" }, 403);
+    }
+    const gate = await requireActivePlan(env, freshActor);
+    if (gate.error) return gate.error;
+  }
+  await env.DB.prepare(`
+    INSERT INTO e2e_relay (id, sender_uid, sender_name, recipient_uid, message_type, ciphertext_base64, sender_public_key_base64, timestamp_millis, delivered)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+  `).bind(b.id || `msg_${crypto.randomUUID().slice(0, 10)}`, freshActor.uid, freshActor.name, b.recipientUid, b.messageType || "TEXT", b.ciphertextBase64 || "", b.senderPublicKeyBase64 || "", b.timestampMillis || Date.now()).run();
+  return json({ success: true, message: "Relayed" });
+}
+
+async function handlePollRelay(actor, env) {
+  const rows = await safeSelect(env, "SELECT * FROM e2e_relay WHERE recipient_uid = ? AND delivered = 0 ORDER BY timestamp_millis ASC LIMIT 100", [actor.uid]);
+  if (rows.length > 0) {
+    await env.DB.prepare("UPDATE e2e_relay SET delivered = 1 WHERE recipient_uid = ? AND delivered = 0").bind(actor.uid).run();
+  }
+  return json({
+    success: true,
+    data: rows.map(r => ({
+      id: r.id, senderUid: r.sender_uid, senderName: r.sender_name, recipientUid: r.recipient_uid,
+      messageType: r.message_type, ciphertextBase64: r.ciphertext_base64,
+      senderPublicKeyBase64: r.sender_public_key_base64, timestampMillis: r.timestamp_millis
+    }))
+  });
+}
+
+async function handleGetStories(env) {
+  const rows = await safeSelect(env, "SELECT * FROM stories ORDER BY created_at_iso DESC LIMIT 50");
+  return json({
+    success: true,
+    data: rows.map(s => ({
+      id: s.id, uid: s.uid, authorName: s.author_name, authorPhotoUrl: s.author_photo_url,
+      mediaUrl: s.media_url, caption: s.caption, createdAtIso: s.created_at_iso
+    }))
+  });
+}
+
+async function handlePostStory(actor, request, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  if (!isPremiumOrStaff(freshActor)) {
+    return json({ success: false, message: "Posting Stories requires an active Premium plan" }, 403);
+  }
+  const b = await readJson(request);
+  const id = `sty_${crypto.randomUUID().slice(0, 8)}`;
+  const iso = nowIso();
+  await env.DB.prepare("INSERT INTO stories (id, uid, author_name, author_photo_url, media_url, caption, created_at_iso) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, freshActor.uid, freshActor.name, bVal(freshActor.profile_photo_url), b.mediaUrl || "", b.caption || "", iso).run();
+  return json({
+    success: true,
+    data: { id, uid: freshActor.uid, authorName: freshActor.name, authorPhotoUrl: freshActor.profile_photo_url, mediaUrl: b.mediaUrl || "", caption: b.caption || "", createdAtIso: iso }
+  });
+}
+
+// ---------------- Discover Groups & Group Calls (SFU) ----------------
+
+async function handleGetDiscoverGroups(actor, url, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const code = String(url.searchParams.get("code") || "").trim();
+  const rows = code
+    ? await safeSelect(env, "SELECT * FROM discover_groups WHERE code5 = ? ORDER BY created_at_iso DESC", [code])
+    : await safeSelect(env, "SELECT * FROM discover_groups ORDER BY created_at_iso DESC");
+  const countRows = await safeSelect(env, "SELECT group_id, COUNT(*) AS cnt FROM discover_group_members GROUP BY group_id");
+  const countMap = new Map(countRows.map(r => [r.group_id, safeInt(r.cnt, 0)]));
+  const isStaff = ["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(freshActor.role);
+  const userPlan = normalizeEnum(freshActor.active_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE");
+  const groups = rows
+    .map(g => mapDiscoverGroup({ ...g, member_count: countMap.get(g.id) || 0 }))
+    .filter(g => {
+      if (isStaff) return true;
+      return !safeBool(freshActor.plan_expired) && g.allowedPlans.includes(userPlan);
+    });
+  return json({ success: true, data: groups });
+}
+
+async function handleGetDiscoverGroupInfo(actor, groupId, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const group = await safeFirst(env, "SELECT * FROM discover_groups WHERE id = ?", [groupId]);
+  if (!group) return json({ success: false, message: "Group not found" }, 404);
+  const isStaff = ["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(freshActor.role);
+  const allowed = safeParseJson(group.allowed_plans_json, ["PREMIUM"]);
+  if (!isStaff && (!allowed.includes(freshActor.active_plan) || safeBool(freshActor.plan_expired))) {
+    return json({ success: false, message: "Your current plan cannot access this group" }, 403);
+  }
+  const members = await safeSelect(
+    env,
+    "SELECT uid, name, joined_at_iso FROM discover_group_members WHERE group_id = ? ORDER BY joined_at_iso DESC",
+    [groupId]
+  );
+  const isJoined = members.some(m => m.uid === freshActor.uid);
+  return json({
+    success: true,
+    data: {
+      groupId: group.id,
+      name: group.name || "",
+      code5: group.code5 || "10001",
+      description: group.description || "",
+      avatarUrl: group.avatar_url || null,
+      memberCount: members.length,
+      isJoined,
+      members: members.map(m => ({
+        uidLast4: String(m.uid || "").slice(-4),
+        name: m.name || "Member",
+        joinedAtIso: m.joined_at_iso || ""
+      }))
+    }
+  });
+}
+
+async function handleJoinDiscoverGroup(actor, groupId, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const group = await safeFirst(env, "SELECT * FROM discover_groups WHERE id = ?", [groupId]);
+  if (!group) return json({ success: false, message: "Group not found" }, 404);
+  const isStaff = ["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(freshActor.role);
+  const allowed = safeParseJson(group.allowed_plans_json, ["PREMIUM"]);
+  if (!isStaff && (!allowed.includes(freshActor.active_plan) || safeBool(freshActor.plan_expired))) {
+    return json({ success: false, message: "Your current plan cannot access this group" }, 403);
+  }
+  await env.DB.prepare(`
+    INSERT INTO discover_group_members (group_id, uid, name, joined_at_iso)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(group_id, uid) DO UPDATE SET name = excluded.name
+  `).bind(groupId, freshActor.uid, freshActor.name || freshActor.uid, nowIso()).run();
+  return await handleGetDiscoverGroupInfo(freshActor, groupId, env);
+}
+
+async function handleLeaveDiscoverGroup(actor, groupId, env) {
+  await env.DB.prepare("DELETE FROM discover_group_members WHERE group_id = ? AND uid = ?")
+    .bind(groupId, actor.uid).run();
+  return json({ success: true, message: "Left group" });
+}
+
+async function handleGetDiscoverGroupMessages(actor, groupId, env) {
+  const group = await safeFirst(env, "SELECT * FROM discover_groups WHERE id = ?", [groupId]);
+  if (!group) return json({ success: false, message: "Group not found" }, 404);
+  const isStaff = ["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(actor.role);
+  const allowed = safeParseJson(group.allowed_plans_json, ["PREMIUM"]);
+  if (!isStaff && (!allowed.includes(actor.active_plan) || safeBool(actor.plan_expired))) {
+    return json({ success: false, message: "Your current plan cannot access this group" }, 403);
+  }
+  const rows = await safeSelect(
+    env,
+    `SELECT m.*, u.profile_photo_url AS sender_photo_url
+     FROM discover_group_messages m
+     LEFT JOIN users u ON u.uid = m.sender_uid
+     WHERE m.group_id = ?
+     ORDER BY m.created_at_iso ASC LIMIT 120`,
+    [groupId]
+  );
+  return json({
+    success: true,
+    data: rows.map(m => ({
+      id: m.id, groupId: m.group_id, senderUid: m.sender_uid, senderName: m.sender_name || "",
+      senderPhotoUrl: m.sender_photo_url ? String(m.sender_photo_url) : null,
+      senderPlan: m.sender_plan || "NONE", messageType: m.message_type || "TEXT",
+      content: m.content || "", voiceDurationSec: safeInt(m.voice_duration_sec, 0), createdAtIso: m.created_at_iso
+    }))
+  });
+}
+
+async function handleSendDiscoverGroupMessage(actor, request, env) {
+  const b = await readJson(request);
+  const group = await safeFirst(env, "SELECT * FROM discover_groups WHERE id = ?", [b.groupId]);
+  if (!group) return json({ success: false, message: "Group not found" }, 404);
+  const isStaff = ["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(actor.role);
+  const allowed = safeParseJson(group.allowed_plans_json, ["PREMIUM"]);
+  if (!isStaff) {
+    if (!allowed.includes(actor.active_plan) || safeBool(actor.plan_expired)) {
+      return json({ success: false, message: "Your current plan cannot access this group" }, 403);
+    }
+    if (!safeBool(group.allow_member_messages)) {
+      return json({ success: false, message: "Only Admins can post messages in this group" }, 403);
+    }
+  }
+  const id = `gmsg_${crypto.randomUUID().slice(0, 10)}`;
+  const iso = nowIso();
+  const mType = b.messageType || "TEXT";
+  const dur = safeInt(b.voiceDurationSec, 0);
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO discover_group_members (group_id, uid, name, joined_at_iso) VALUES (?, ?, ?, ?)
+  `).bind(group.id, actor.uid, actor.name || actor.uid, iso).run();
+  await env.DB.prepare(`
+    INSERT INTO discover_group_messages (id, group_id, sender_uid, sender_name, sender_plan, message_type, content, voice_duration_sec, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(id, group.id, actor.uid, actor.name || actor.uid, actor.active_plan || "NONE", mType, b.content || "", dur, iso).run();
+  return json({
+    success: true,
+    data: {
+      id, groupId: group.id, senderUid: actor.uid, senderName: actor.name || actor.uid,
+      senderPhotoUrl: actor.profile_photo_url ? String(actor.profile_photo_url) : null,
+      senderPlan: actor.active_plan || "NONE", messageType: mType, content: b.content || "",
+      voiceDurationSec: dur, createdAtIso: iso
+    }
+  });
+}
+
+async function handleJoinGroupCall(actor, request, env) {
+  const b = await readJson(request);
+  const group = await safeFirst(env, "SELECT * FROM discover_groups WHERE id = ?", [b.groupId]);
+  if (!group) return json({ success: false, message: "Group not found" }, 404);
+  const now = Date.now();
+  await env.DB.prepare("INSERT OR IGNORE INTO discover_group_members (group_id, uid, name, joined_at_iso) VALUES (?, ?, ?, ?)")
+    .bind(group.id, actor.uid, actor.name || actor.uid, nowIso()).run();
+  await env.DB.prepare("DELETE FROM discover_group_call_participants WHERE group_id = ? AND updated_at < ?").bind(group.id, now - 45000).run();
+  await env.DB.prepare("DELETE FROM discover_group_rtc_signals WHERE group_id = ? AND created_at < ?").bind(group.id, now - 60000).run();
+  await env.DB.prepare(`
+    INSERT INTO discover_group_call_participants (group_id, uid, name, session_id, track_name, is_video, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(group_id, uid) DO UPDATE SET name=excluded.name, session_id=excluded.session_id, track_name=excluded.track_name, is_video=excluded.is_video, updated_at=excluded.updated_at
+  `).bind(group.id, actor.uid, actor.name || actor.uid, b.sfuSessionId || "webrtc", b.trackName || actor.uid, b.isVideo ? 1 : 0, now).run();
+  await env.DB.prepare("UPDATE discover_groups SET active_call_room_id = ?, active_call_is_video = ? WHERE id = ?")
+    .bind(group.id, b.isVideo ? 1 : 0, group.id).run();
+  return await handlePollGroupCall(actor, group.id, new URL(request.url), env);
+}
+
+async function handleSendGroupCallSignal(actor, request, env) {
+  const b = await readJson(request);
+  const groupId = String(b.groupId || "").trim();
+  const toUid = String(b.toUid || "").trim();
+  const signalType = normalizeEnum(b.signalType, ["OFFER", "ANSWER", "ICE"], "ICE");
+  if (!groupId || !toUid) return json({ success: false, message: "groupId and toUid required" }, 400);
+  const now = Date.now();
+  const id = `grtc_${crypto.randomUUID().slice(0, 12)}`;
+  await env.DB.prepare(`
+    INSERT INTO discover_group_rtc_signals (id, group_id, from_uid, to_uid, signal_type, payload_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).bind(id, groupId, actor.uid, toUid, signalType, String(b.payloadJson || ""), now).run();
+  return json({ success: true, message: "Signal sent" });
+}
+
+async function handlePollGroupCall(actor, groupId, url, env) {
+  const now = Date.now();
+  const since = Math.max(0, Number(url?.searchParams?.get("since") || 0));
+  try {
+    await env.DB.prepare("UPDATE discover_group_call_participants SET updated_at = ? WHERE group_id = ? AND uid = ?")
+      .bind(now, groupId, actor.uid).run();
+  } catch (_) {}
+  await env.DB.prepare("DELETE FROM discover_group_call_participants WHERE group_id = ? AND updated_at < ?").bind(groupId, now - 45000).run();
+  await env.DB.prepare("DELETE FROM discover_group_rtc_signals WHERE group_id = ? AND created_at < ?").bind(groupId, now - 60000).run();
+  const rows = await safeSelect(env, "SELECT * FROM discover_group_call_participants WHERE group_id = ?", [groupId]);
+  const sigRows = await safeSelect(
+    env,
+    "SELECT * FROM discover_group_rtc_signals WHERE group_id = ? AND to_uid = ? AND created_at >= ? ORDER BY created_at ASC LIMIT 120",
+    [groupId, actor.uid, since]
+  );
+  if (rows.length === 0) {
+    try { await env.DB.prepare("UPDATE discover_groups SET active_call_room_id = NULL WHERE id = ?").bind(groupId).run(); } catch (_) {}
+  }
+  return json({
+    success: true,
+    data: {
+      groupId,
+      active: rows.length > 0,
+      isVideo: rows.some(r => safeBool(r.is_video)),
+      participants: rows.map(r => ({
+        uid: r.uid, name: r.name, sessionId: r.session_id || "webrtc", trackName: r.track_name || r.uid, isVideo: safeBool(r.is_video)
+      })),
+      signals: sigRows.map(s => ({
+        id: s.id,
+        groupId: s.group_id,
+        fromUid: s.from_uid,
+        toUid: s.to_uid,
+        signalType: s.signal_type,
+        payloadJson: s.payload_json,
+        createdAt: safeInt(s.created_at, 0)
+      }))
+    }
+  });
+}
+
+async function handleLeaveGroupCall(actor, url, env) {
+  const groupId = String(url.searchParams.get("groupId") || "").trim();
+  if (groupId) {
+    await env.DB.prepare("DELETE FROM discover_group_call_participants WHERE group_id = ? AND uid = ?").bind(groupId, actor.uid).run();
+    await env.DB.prepare("DELETE FROM discover_group_rtc_signals WHERE group_id = ? AND (from_uid = ? OR to_uid = ?)").bind(groupId, actor.uid, actor.uid).run();
+    const left = await safeFirst(env, "SELECT COUNT(*) AS cnt FROM discover_group_call_participants WHERE group_id = ?", [groupId]);
+    if (safeInt(left?.cnt, 0) === 0) {
+      await env.DB.prepare("UPDATE discover_groups SET active_call_room_id = NULL WHERE id = ?").bind(groupId).run();
+    }
+  }
+  return json({ success: true, message: "Left group call" });
+}
+
+// ---------------- Direct P2P WebRTC 1-to-1 Call Signaling ----------------
+
+async function handleP2pInvite(actor, request, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const role = normalizeEnum(freshActor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  if (role === "USER") {
+    const gate = await requireActivePlan(env, freshActor);
+    if (gate.error) return gate.error;
+  }
+  const b = await readJson(request);
+  const callee = await env.DB.prepare("SELECT uid, name, role, active_plan, plan_expired, caller_tune_url FROM users WHERE uid = ?").bind(b.peerUid).first();
+  if (!callee) return json({ success: false, message: "Recipient UID not found" }, 404);
+  if (role === "USER" && normalizeEnum(callee.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER") === "USER") {
+    return json({ success: false, message: "ব্যবহারকারীরা একে অপরকে কল করতে পারবেন না" }, 403);
+  }
+  const callId = `p2p_${crypto.randomUUID().slice(0, 12)}`;
+  await env.DB.prepare(`
+    INSERT INTO rtc_p2p_calls (call_id, caller_uid, caller_name, callee_uid, callee_name, is_video, sdp_offer, status, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'RINGING', ?)
+  `).bind(callId, freshActor.uid, freshActor.name, callee.uid, callee.name, b.isVideo ? 1 : 0, b.sdpOffer || "", Date.now()).run();
+  const row = await safeFirst(
+    env,
+    `SELECT c.*, u.caller_tune_url AS callee_caller_tune_url, u.active_plan AS callee_plan, u.plan_expired AS callee_plan_expired, u.role AS callee_role
+     FROM rtc_p2p_calls c LEFT JOIN users u ON c.callee_uid = u.uid WHERE c.call_id = ?`,
+    [callId]
+  );
+  return json({ success: true, data: mapP2pCall(row) });
+}
+
+async function handleP2pIncoming(actor, env) {
+  const cutoff = Date.now() - 45000;
+  const row = await safeFirst(
+    env,
+    `SELECT c.*, u.caller_tune_url AS callee_caller_tune_url, u.active_plan AS callee_plan, u.plan_expired AS callee_plan_expired, u.role AS callee_role
+     FROM rtc_p2p_calls c LEFT JOIN users u ON c.callee_uid = u.uid
+     WHERE c.callee_uid = ? AND c.status = 'RINGING' AND c.updated_at > ? ORDER BY c.updated_at DESC LIMIT 1`,
+    [actor.uid, cutoff]
+  );
+  return json({ success: true, data: row ? mapP2pCall(row) : null });
+}
+
+async function handleP2pAnswer(actor, request, env) {
+  const b = await readJson(request);
+  await env.DB.prepare("UPDATE rtc_p2p_calls SET sdp_answer = ?, status = 'ANSWERED', updated_at = ? WHERE call_id = ? AND callee_uid = ?")
+    .bind(b.sdpAnswer || "", Date.now(), b.callId, actor.uid).run();
+  const row = await safeFirst(
+    env,
+    `SELECT c.*, u.caller_tune_url AS callee_caller_tune_url, u.active_plan AS callee_plan, u.plan_expired AS callee_plan_expired, u.role AS callee_role
+     FROM rtc_p2p_calls c LEFT JOIN users u ON c.callee_uid = u.uid WHERE c.call_id = ?`,
+    [b.callId]
+  );
+  return json({ success: true, data: row ? mapP2pCall(row) : null });
+}
+
+async function handleP2pIce(actor, request, env) {
+  const b = await readJson(request);
+  const row = await safeFirst(env, "SELECT * FROM rtc_p2p_calls WHERE call_id = ?", [b.callId]);
+  if (!row) return json({ success: false, message: "Call not found" }, 404);
+  const isCaller = row.caller_uid === actor.uid;
+  const arr = safeParseJson(isCaller ? row.caller_ice_json : row.callee_ice_json, []);
+  arr.push({ callId: b.callId, sdpMid: b.sdpMid || "0", sdpMLineIndex: safeInt(b.sdpMLineIndex, 0), candidate: b.candidate || "" });
+  const col = isCaller ? "caller_ice_json" : "callee_ice_json";
+  await env.DB.prepare(`UPDATE rtc_p2p_calls SET ${col} = ?, updated_at = ? WHERE call_id = ?`)
+    .bind(JSON.stringify(arr), Date.now(), b.callId).run();
+  return json({ success: true, message: "ICE added" });
+}
+
+async function handleP2pStatus(url, env) {
+  const callId = url.searchParams.get("callId") || "";
+  const row = await safeFirst(
+    env,
+    `SELECT c.*, u.caller_tune_url AS callee_caller_tune_url, u.active_plan AS callee_plan, u.plan_expired AS callee_plan_expired, u.role AS callee_role
+     FROM rtc_p2p_calls c LEFT JOIN users u ON c.callee_uid = u.uid WHERE c.call_id = ?`,
+    [callId]
+  );
+  if (!row) return json({ success: false, message: "Call not found" }, 404);
+  return json({ success: true, data: mapP2pCall(row) });
+}
+
+async function handleP2pEnd(url, env) {
+  const callId = url.searchParams.get("callId") || "";
+  await env.DB.prepare("UPDATE rtc_p2p_calls SET status = 'ENDED', updated_at = ? WHERE call_id = ?").bind(Date.now(), callId).run();
+  return json({ success: true, message: "Call ended" });
+}
+
+// ---------------- Cloudflare Calls Serverless SFU & Call Signaling ----------------
+
+async function handleSfuNewSession(env) {
+  const resp = await fetch(`https://rtc.live.cloudflare.com/v1/apps/${env.CF_CALLS_APP_ID}/sessions/new`, {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${env.CF_CALLS_TOKEN}`, "Content-Type": "application/json" }
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.sessionId) return json({ success: false, message: data.errorDescription || "Cloudflare Calls session error" }, 502);
+  return json({ success: true, data: { sessionId: data.sessionId } });
+}
+
+async function handleSfuAddTracks(request, env) {
+  const b = await readJson(request);
+  const trackObj = b.remotePublisherSessionId
+    ? { location: "remote", sessionId: b.remotePublisherSessionId, trackName: b.remoteTrackName || b.trackName }
+    : { location: "local", trackName: b.trackName };
+
+  const resp = await fetch(`https://rtc.live.cloudflare.com/v1/apps/${env.CF_CALLS_APP_ID}/sessions/${encodeURIComponent(b.sessionId)}/tracks/new`, {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${env.CF_CALLS_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sessionDescription: { type: "offer", sdp: b.sdpOffer },
+      tracks: [trackObj]
+    })
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.sessionDescription) {
+    return json({ success: false, message: data.errorDescription || "SFU tracks negotiation error" }, 502);
+  }
+  return json({
+    success: true,
+    data: {
+      sessionDescriptionSdp: data.sessionDescription.sdp,
+      sessionDescriptionType: data.sessionDescription.type,
+      requiresImmediateRenegotiation: Boolean(data.requiresImmediateRenegotiation)
+    }
+  });
+}
+
+async function handleSfuRenegotiate(request, env) {
+  const b = await readJson(request);
+  const resp = await fetch(`https://rtc.live.cloudflare.com/v1/apps/${env.CF_CALLS_APP_ID}/sessions/${encodeURIComponent(b.sessionId)}/renegotiate`, {
+    method: "PUT",
+    headers: { "Authorization": `Bearer ${env.CF_CALLS_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionDescription: { type: "answer", sdp: b.sdpAnswer } })
+  });
+  if (!resp.ok) return json({ success: false, message: "SFU renegotiate failed" }, 502);
+  return json({ success: true, message: "Renegotiated" });
+}
+
+async function handleSfuCallInvite(actor, request, env) {
+  const b = await readJson(request);
+  const callee = await env.DB.prepare("SELECT uid, name FROM users WHERE uid = ?").bind(b.peerUid).first();
+  if (!callee) return json({ success: false, message: "Recipient UID not found" }, 404);
+  const callId = `call_${crypto.randomUUID().slice(0, 12)}`;
+  await env.DB.prepare(`
+    INSERT INTO sfu_calls (call_id, caller_uid, caller_name, callee_uid, callee_name, is_video, caller_session_id, caller_track_name, status, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RINGING', ?)
+  `).bind(callId, actor.uid, actor.name, callee.uid, callee.name, b.isVideo ? 1 : 0, b.callerSessionId, b.trackName, Date.now()).run();
+  const row = await env.DB.prepare("SELECT * FROM sfu_calls WHERE call_id = ?").bind(callId).first();
+  return json({ success: true, data: mapSfuCall(row) });
+}
+
+async function handleSfuIncomingCall(actor, env) {
+  const cutoff = Date.now() - 45000;
+  const row = await safeFirst(env, "SELECT * FROM sfu_calls WHERE callee_uid = ? AND status = 'RINGING' AND updated_at > ? ORDER BY updated_at DESC LIMIT 1", [actor.uid, cutoff]);
+  return json({ success: true, data: row ? mapSfuCall(row) : null });
+}
+
+async function handleSfuCallAnswer(actor, request, env) {
+  const b = await readJson(request);
+  await env.DB.prepare("UPDATE sfu_calls SET callee_session_id = ?, callee_track_name = ?, status = 'ANSWERED', updated_at = ? WHERE call_id = ? AND callee_uid = ?")
+    .bind(b.calleeSessionId, b.trackName, Date.now(), b.callId, actor.uid).run();
+  const row = await env.DB.prepare("SELECT * FROM sfu_calls WHERE call_id = ?").bind(b.callId).first();
+  return json({ success: true, data: row ? mapSfuCall(row) : null });
+}
+
+async function handleSfuCallStatus(url, env) {
+  const callId = url.searchParams.get("callId") || "";
+  const row = await env.DB.prepare("SELECT * FROM sfu_calls WHERE call_id = ?").bind(callId).first();
+  if (!row) return json({ success: false, message: "Call not found" }, 404);
+  return json({ success: true, data: mapSfuCall(row) });
+}
+
+async function handleSfuCallEnd(url, env) {
+  const callId = url.searchParams.get("callId") || "";
+  await env.DB.prepare("UPDATE sfu_calls SET status = 'ENDED', updated_at = ? WHERE call_id = ?").bind(Date.now(), callId).run();
+  return json({ success: true, message: "Call ended" });
+}
+
+// ---------------- Admin, Moderator & Super Admin RBAC ----------------
+
+async function handleAdminRoutes(actor, method, path, url, request, env) {
+  if (!["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(actor.role)) {
+    return json({ success: false, message: "Staff access required" }, 403);
+  }
+  const perms = getEffectivePermissions(actor);
+
+  if (method === "GET" && path === "/api/v1/admin/dashboard") {
+    await runLazyAutoSweeps(env);
+    const actorRoleNorm = normalizeEnum(actor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+    const canViewPins = actorRoleNorm === "ADMIN" || actorRoleNorm === "SUPER_ADMIN";
+    const isMod = actorRoleNorm === "MODERATOR";
+
+    const rawUsers = await safeSelect(env, "SELECT * FROM users ORDER BY serial_number ASC");
+    const users = [];
+    for (const u of rawUsers) {
+      const decPin = canViewPins ? await decryptPin(u.pin_enc, env) : null;
+      const mapped = mapUser(u, decPin);
+      if (isMod) {
+        users.push({ ...mapped, balanceBdt: 0, pendingBalanceBdt: 0, totalWithdrawnBdt: 0, adminVisiblePin: null });
+      } else {
+        users.push(mapped);
+      }
+    }
+
+    const jobs = (await safeSelect(env, "SELECT * FROM micro_jobs")).map(mapJob);
+    const ads = (await safeSelect(env, "SELECT * FROM ad_banners")).map(mapAd);
+    const banners = (await safeSelect(env, "SELECT * FROM home_banners")).map(b => ({ id: b.id, imageUrl: b.image_url, title: b.title, targetUrl: b.target_url || null }));
+    const products = (await safeSelect(env, "SELECT * FROM resell_products")).map(mapProduct);
+    const withdrawals = (await safeSelect(env, "SELECT * FROM withdrawals WHERE status = 'PENDING'")).map(w => ({
+      id: w.id, uid: w.uid, method: w.method, walletNumber: w.wallet_number,
+      bankDetails: safeParseJson(w.bank_details_json, null),
+      grossAmountBdt: w.gross_amount_bdt, chargeBdt: w.charge_bdt, netPayableBdt: w.net_payable_bdt,
+      status: w.status, createdAtIso: w.created_at_iso
+    }));
+    const recharges = (await safeSelect(env, "SELECT * FROM recharge_topups WHERE status = 'PENDING'")).map(r => ({
+      id: r.id, uid: r.uid, requestType: r.request_type, operatorOrGame: r.operator_or_game,
+      targetNumberOrGameUid: r.target_number_or_game_uid, amountBdt: r.amount_bdt,
+      cashbackBdt: r.cashback_bdt, status: r.status
+    }));
+    const tickets = (await safeSelect(env, "SELECT * FROM support_tickets")).map(t => ({
+      id: t.id, uid: t.uid, type: t.type, title: t.title, description: t.description,
+      telegramUsername: t.telegram_username, status: t.status, reply: t.reply
+    }));
+    const notices = (await safeSelect(env, "SELECT * FROM notices")).map(n => ({
+      id: n.id, title: n.title, bodyText: n.body_text, attachmentUrl: n.attachment_url, attachmentType: n.attachment_type, createdAtIso: n.created_at_iso
+    }));
+    const feedPosts = (await safeSelect(env, "SELECT * FROM feed_posts ORDER BY created_at_ms DESC, created_at_iso DESC LIMIT 100")).map(mapFeedPost);
+    const audioTracks = (await safeSelect(env, "SELECT * FROM audio_tracks ORDER BY created_at_iso DESC")).map(mapAudioTrack);
+    const driveOffers = (await safeSelect(env, "SELECT * FROM drive_offers")).map(mapDrive);
+    const topUpPackages = (await safeSelect(env, "SELECT * FROM topup_packages")).map(mapTopUp);
+    const smmPlatforms = (await safeSelect(env, "SELECT * FROM smm_platforms")).map(r =>
+      mapSmmPlatform({ ...r, avail_emails: 0 })
+    );
+    const smmSubsRows = actorRoleNorm === "SUPER_ADMIN"
+      ? await safeSelect(env, "SELECT * FROM smm_submissions WHERE creator_uid = ? OR creator_uid = '' ORDER BY created_at_iso DESC", [actor.uid])
+      : await safeSelect(env, "SELECT * FROM smm_submissions WHERE creator_uid = ? ORDER BY created_at_iso DESC", [actor.uid]);
+    const smmSubmissions = smmSubsRows.map(s => ({
+      id: s.id, platformId: s.platform_id, platformName: s.platform_name, creatorUid: s.creator_uid,
+      userUid: s.user_uid, userName: s.user_name, entries: safeParseJson(s.entries_json, []),
+      rewardPriceBdt: s.reward_price_bdt, moderatorCode: String(s.moderator_code || ""),
+      status: s.status, createdAtIso: s.created_at_iso
+    }));
+    const typingRows = await safeSelect(
+      env,
+      "SELECT t.*, COALESCE(u.name, '') AS user_name FROM typing_submissions t LEFT JOIN users u ON t.uid = u.uid WHERE t.status = 'PENDING' ORDER BY t.created_at_iso DESC"
+    );
+    const typingSubmissions = typingRows.map(t => ({
+      id: t.id, uid: t.uid, userName: String(t.user_name || ""),
+      articleText: String(t.article_text || ""), status: t.status, createdAtIso: t.created_at_iso
+    }));
+    const feedbackRows = await safeSelect(
+      env,
+      "SELECT f.*, COALESCE(u.name, '') AS user_name FROM feedbacks f LEFT JOIN users u ON f.uid = u.uid ORDER BY f.created_at_iso DESC LIMIT 100"
+    );
+    const feedbacks = feedbackRows.map(f => ({
+      id: f.id, uid: f.uid, userName: String(f.user_name || ""), stars: safeInt(f.stars, 5),
+      comment: String(f.comment || ""), createdAtIso: String(f.created_at_iso || "")
+    }));
+    const promoCodes = (await safeSelect(env, "SELECT * FROM promo_codes ORDER BY created_at_iso DESC")).map(p => ({
+      id: p.id, code: p.code, discountBdt: safeNum(p.discount_bdt, 0), active: safeBool(p.active), createdAtIso: p.created_at_iso || ""
+    }));
+    const categories = (await safeSelect(env, "SELECT * FROM marketplace_categories ORDER BY target_type ASC, name ASC")).map(c => ({
+      id: c.id, targetType: c.target_type, name: c.name
+    }));
+    const grpCounts = await safeSelect(env, "SELECT group_id, COUNT(*) AS cnt FROM discover_group_members GROUP BY group_id");
+    const grpCountMap = new Map(grpCounts.map(r => [r.group_id, safeInt(r.cnt, 0)]));
+    const discoverGroups = (await safeSelect(env, "SELECT * FROM discover_groups ORDER BY created_at_iso DESC"))
+      .map(g => mapDiscoverGroup({ ...g, member_count: grpCountMap.get(g.id) || 0 }));
+
+    const roleSums = await safeSelect(
+      env,
+      "SELECT UPPER(role) AS r, COALESCE(SUM(balance_bdt), 0) AS total FROM users WHERE UPPER(role) IN ('USER','PUBLISHER','MODERATOR') GROUP BY UPPER(role)"
+    );
+    let totalUserBdt = 0, totalPublisherBdt = 0, totalModeratorBdt = 0;
+    for (const row of roleSums) {
+      if (row.r === "USER") totalUserBdt = safeNum(row.total, 0);
+      else if (row.r === "PUBLISHER") totalPublisherBdt = safeNum(row.total, 0);
+      else if (row.r === "MODERATOR") totalModeratorBdt = safeNum(row.total, 0);
+    }
+
+    const finalEco = isMod ? { totalUserBdt: 0, totalPublisherBdt: 0, totalModeratorBdt: 0, totalEcosystemBdt: 0 } : {
+      totalUserBdt,
+      totalPublisherBdt,
+      totalModeratorBdt,
+      totalEcosystemBdt: totalUserBdt + totalPublisherBdt + totalModeratorBdt
+    };
+
+    const logs = (await safeSelect(env, "SELECT * FROM audit_logs ORDER BY created_at_iso DESC LIMIT 100")).map(l => ({
+      id: String(l.id ?? ""),
+      actorUid: String(l.actor_uid ?? ""),
+      actorRole: normalizeEnum(l.actor_role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "ADMIN"),
+      action: String(l.action ?? ""),
+      targetUid: l.target_uid || null,
+      reason: String(l.reason ?? ""),
+      createdAtIso: String(l.created_at_iso ?? "")
+    }));
+    const companyProfit = actorRoleNorm === "SUPER_ADMIN" ? await getSettingJson(env, "company_profit", null) : null;
+    const companyConfig = await getSettingJson(env, "company_config", {});
+    const ratesConfig = await getSettingJson(env, "rates_config", {});
+    const withdrawBanks = await getSettingJson(env, "withdraw_banks", { bkashEnabled: true, nagadEnabled: true, redotpayEnabled: true, swiftEnabled: true });
+    const appUpdatePopup = await getSettingJson(env, "app_update_popup", { title: "", linkUrl: "", latestVersionCode: 0 });
+
+    return json({
+      success: true,
+      data: {
+        actorRole: actorRoleNorm, users,
+        pendingJobs: jobs.filter(j => j.status === "PENDING"),
+        pendingAds: ads.filter(a => a.status === "PENDING"),
+        pendingProducts: products.filter(p => p.status === "PENDING"),
+        pendingWithdrawals: isMod ? [] : withdrawals,
+        pendingRechargesAndTopUps: recharges,
+        ticketsAndReports: tickets,
+        companyProfit, auditLogs: logs,
+        allJobs: jobs, allAds: ads, homeBanners: banners, allProducts: products,
+        notices, feedPosts, audioTracks, driveOffers, topUpPackages, smmPlatforms, smmSubmissions, typingSubmissions,
+        companyConfig, ratesConfig, withdrawBanks, appUpdatePopup, adminTotpLinked: safeBool(actor.totp_linked),
+        ecosystemBalance: finalEco, feedbacks, promoCodes, categories, discoverGroups
+      }
+    });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/jobs/review") {
+    if (!perms.has("APPROVE_MICRO_JOBS") && !perms.has("REJECT_MICRO_JOBS")) return forbidden();
+    const b = await readJson(request);
+    await env.DB.prepare("UPDATE micro_jobs SET status = ? WHERE id = ?").bind(b.status, b.targetId).run();
+    return json({ success: true, message: "Updated" });
+  }
+  if (method === "POST" && path === "/api/v1/admin/ads/review") {
+    if (!perms.has("MANAGE_ADVERTISEMENTS")) return forbidden();
+    const b = await readJson(request);
+    await env.DB.prepare("UPDATE ad_banners SET status = ? WHERE id = ?").bind(b.status === "APPROVED" ? "ACTIVE" : b.status, b.targetId).run();
+    return json({ success: true, message: "Updated" });
+  }
+  if (method === "POST" && path === "/api/v1/admin/products/review") {
+    if (!perms.has("APPROVE_PRODUCTS")) return forbidden();
+    const b = await readJson(request);
+    await env.DB.prepare("UPDATE resell_products SET status = ? WHERE id = ?").bind(b.status, b.targetId).run();
+    return json({ success: true, message: "Updated" });
+  }
+  if (method === "POST" && path === "/api/v1/admin/recharge/process") {
+    if (!perms.has("PROCESS_RECHARGE") && !perms.has("PROCESS_GAME_TOPUPS")) return forbidden();
+    const b = await readJson(request);
+    const reqRow = await env.DB.prepare("SELECT * FROM recharge_topups WHERE id = ?").bind(b.targetId).first();
+    if (reqRow && reqRow.status === "PENDING" && b.status === "SUCCESS" && reqRow.cashback_bdt > 0 && reqRow.request_type !== "GAME_TOPUP") {
+      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reqRow.cashback_bdt, reqRow.uid).run();
+      await insertTx(env, reqRow.uid, "CASHBACK", `Offer Cashback`, reqRow.cashback_bdt, true, 0);
+    }
+    await env.DB.prepare("UPDATE recharge_topups SET status = ? WHERE id = ?").bind(b.status, b.targetId).run();
+    return json({ success: true, message: "Processed" });
+  }
+  if (method === "POST" && path === "/api/v1/admin/tickets/reply") {
+    if (!perms.has("REPLY_SUPPORT_TICKETS") && !perms.has("RESOLVE_REPORTS")) return forbidden();
+    const b = await readJson(request);
+    await env.DB.prepare("UPDATE support_tickets SET status = ?, reply = ? WHERE id = ?").bind(b.status, b.note || "", b.targetId).run();
+    return json({ success: true, message: "Replied" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/services/smm/upsert") {
+    if (!perms.has("EDIT_SERVICES_AND_RATES") && !perms.has("CREATE_SMM")) return forbidden();
+    const b = await readJson(request);
+    const id = b.id || `smm_${crypto.randomUUID().slice(0, 8)}`;
+    const existing = await env.DB.prepare("SELECT * FROM smm_platforms WHERE id = ?").bind(id).first();
+    if (existing && existing.creator_uid && existing.creator_uid !== actor.uid && actor.role !== "SUPER_ADMIN") {
+      return json({ success: false, message: "Only the SMM creator can edit this task" }, 403);
+    }
+    const creatorUid = existing ? existing.creator_uid : actor.uid;
+    const placementFee = 20.0;
+    const rewardPrice = safeNum(b.rewardPriceBdt, 0);
+    const nextTotalSlots = Math.max(0, safeInt(b.totalSlots, existing ? safeInt(existing.total_slots, 0) : 0));
+    if (rewardPrice <= 0 || nextTotalSlots <= 0) {
+      return json({ success: false, message: "Reward price and slots must be greater than 0" }, 400);
+    }
+    let nextRemainingSlots = existing ? safeInt(existing.remaining_slots, 0) : nextTotalSlots;
+    let escrowHeld = existing ? safeBool(existing.escrow_held) : false;
+
+    if (!existing) {
+      const escrowAmount = nextTotalSlots * rewardPrice;
+      const totalRequired = escrowAmount + placementFee;
+      if (safeNum(actor.balance_bdt, 0) < totalRequired) {
+        return json({
+          success: false,
+          message: `Insufficient balance (${totalRequired.toFixed(2)} BDT/FSD needed: ${escrowAmount.toFixed(2)} slots + 20.00 placement fee). Deposit first.`
+        }, 400);
+      }
+      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(totalRequired, actor.uid).run();
+      await insertTx(env, actor.uid, "SMM_ESCROW", `SMM Slot Escrow (${b.name}: ${nextTotalSlots} slots + 20 fee)`, escrowAmount, false, placementFee);
+      await addCompanyProfit(env, "jobPostFeesBdt", placementFee);
+      escrowHeld = true;
+    } else if (nextTotalSlots > safeInt(existing.total_slots, 0)) {
+      const deltaSlots = nextTotalSlots - safeInt(existing.total_slots, 0);
+      const deltaEscrow = deltaSlots * rewardPrice;
+      if (deltaEscrow > 0) {
+        if (safeNum(actor.balance_bdt, 0) < deltaEscrow) {
+          return json({ success: false, message: `Insufficient balance (${deltaEscrow.toFixed(2)} BDT/FSD needed for +${deltaSlots} slots). Deposit first.` }, 400);
+        }
+        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(deltaEscrow, actor.uid).run();
+        await insertTx(env, actor.uid, "SMM_ESCROW", `Added ${deltaSlots} SMM Slots (${b.name})`, deltaEscrow, false, 0);
+      }
+      nextRemainingSlots += deltaSlots;
+      escrowHeld = true;
+    } else if (nextTotalSlots < safeInt(existing.total_slots, 0)) {
+      const oldTotal = safeInt(existing.total_slots, 0);
+      const oldRemaining = safeInt(existing.remaining_slots, 0);
+      const filledSlots = Math.max(0, oldTotal - oldRemaining);
+      if (nextTotalSlots < filledSlots) {
+        return json({ success: false, message: `Cannot reduce slots below ${filledSlots} already submitted slots` }, 400);
+      }
+      const reducedSlots = oldTotal - nextTotalSlots;
+      nextRemainingSlots = Math.max(0, oldRemaining - reducedSlots);
+      if (escrowHeld && reducedSlots > 0 && existing.creator_uid) {
+        const refund = reducedSlots * safeNum(existing.reward_price_bdt, rewardPrice);
+        if (refund > 0) {
+          await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(refund, existing.creator_uid).run();
+          await insertTx(env, existing.creator_uid, "SMM_REFUND", `Reduced ${reducedSlots} SMM Slots Refund (${b.name})`, refund, true, 0);
+        }
+      }
+    }
+
+    await env.DB.prepare(`
+      INSERT INTO smm_platforms (id, name, instructions, reward_price_bdt, tutorial_video_url, credential_fields_json, creator_uid, total_slots, remaining_slots, escrow_held)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name, instructions=excluded.instructions, reward_price_bdt=excluded.reward_price_bdt,
+      tutorial_video_url=excluded.tutorial_video_url, credential_fields_json=excluded.credential_fields_json,
+      total_slots=excluded.total_slots, remaining_slots=excluded.remaining_slots, escrow_held=excluded.escrow_held
+    `).bind(
+      id, b.name || "", b.instructions || "", rewardPrice, bVal(b.tutorialVideoUrl),
+      JSON.stringify(b.credentialFields || ["Credential", "Password"]), creatorUid || "",
+      nextTotalSlots, nextRemainingSlots, escrowHeld ? 1 : 0
+    ).run();
+
+    const saved = await safeFirst(env, "SELECT * FROM smm_platforms WHERE id = ?", [id]);
+    return json({ success: true, data: mapSmmPlatform({ ...saved, avail_emails: 0 }) });
+  }
+
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/services/smm/")) {
+    if (!perms.has("EDIT_SERVICES_AND_RATES") && !perms.has("CREATE_SMM")) return forbidden();
+    const id = path.split("/").pop();
+    const existing = await safeFirst(env, "SELECT * FROM smm_platforms WHERE id = ?", [id]);
+    if (existing && existing.creator_uid && existing.creator_uid !== actor.uid && actor.role !== "SUPER_ADMIN") {
+      return json({ success: false, message: "You can only delete your own SMM tasks" }, 403);
+    }
+    if (existing && safeBool(existing.escrow_held) && safeInt(existing.remaining_slots, 0) > 0 && existing.creator_uid) {
+      const refund = safeInt(existing.remaining_slots, 0) * safeNum(existing.reward_price_bdt, 0);
+      if (refund > 0) {
+        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(refund, existing.creator_uid).run();
+        await insertTx(env, existing.creator_uid, "SMM_REFUND", `SMM Deleted Escrow Refund (${existing.name}: ${existing.remaining_slots} slots)`, refund, true, 0);
+      }
+    }
+    await env.DB.prepare("DELETE FROM smm_platforms WHERE id = ?").bind(id).run();
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/services/smm/submissions/review") {
+    if (!perms.has("EDIT_SERVICES_AND_RATES") && !perms.has("CREATE_SMM")) return forbidden();
+    const b = await readJson(request);
+    const sub = await env.DB.prepare("SELECT * FROM smm_submissions WHERE id = ?").bind(b.targetId).first();
+    if (!sub) return json({ success: false, message: "Submission not found" }, 404);
+    if (sub.status !== "PENDING") return json({ success: false, message: "Already reviewed" }, 400);
+    if (sub.creator_uid && sub.creator_uid !== actor.uid) {
+      return json({ success: false, message: "Only the SMM task creator can approve or reject this submission" }, 403);
+    }
+    if (!sub.creator_uid && actor.role !== "SUPER_ADMIN") {
+      return json({ success: false, message: "You can only review submissions for your own SMM tasks" }, 403);
+    }
+    const platform = await safeFirst(env, "SELECT * FROM smm_platforms WHERE id = ?", [sub.platform_id]);
+    const isEscrowed = platform ? safeBool(platform.escrow_held) : false;
+
+    if (b.status === "APPROVED") {
+      if (!isEscrowed) {
+        if (safeNum(actor.balance_bdt, 0) < sub.reward_price_bdt) {
+          return json({ success: false, message: `Insufficient balance (${sub.reward_price_bdt} BDT/FSD required). Please Deposit first.` }, 400);
+        }
+        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(sub.reward_price_bdt, actor.uid).run();
+        await insertTx(env, actor.uid, "SMM_PAYOUT", `Paid SMM Worker (${sub.user_uid})`, sub.reward_price_bdt, false, 0);
+      }
+      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(sub.reward_price_bdt, sub.user_uid).run();
+      await insertTx(env, sub.user_uid, "SMM_REWARD", `SMM Approved: ${sub.platform_name}`, sub.reward_price_bdt, true, 0);
+    } else if (platform && safeInt(platform.total_slots, 0) > 0) {
+      await env.DB.prepare("UPDATE smm_platforms SET remaining_slots = MIN(total_slots, remaining_slots + 1) WHERE id = ?")
+        .bind(platform.id).run();
+    }
+    await env.DB.prepare("UPDATE smm_submissions SET status = ? WHERE id = ?").bind(b.status, sub.id).run();
+    return json({ success: true, message: `SMM ${b.status}` });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/services/smm/submissions/code") {
+    if (!perms.has("EDIT_SERVICES_AND_RATES") && !perms.has("CREATE_SMM")) return forbidden();
+    const b = await readJson(request);
+    const sub = await env.DB.prepare("SELECT * FROM smm_submissions WHERE id = ?").bind(b.submissionId).first();
+    if (!sub) return json({ success: false, message: "Submission not found" }, 404);
+    if (sub.creator_uid && sub.creator_uid !== actor.uid && actor.role !== "SUPER_ADMIN") {
+      return json({ success: false, message: "Only the SMM task creator can update submission code" }, 403);
+    }
+    await env.DB.prepare("UPDATE smm_submissions SET moderator_code = ? WHERE id = ?").bind(String(b.code || "").trim(), sub.id).run();
+    return json({ success: true, message: "Submission code saved" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/typing-submissions/review") {
+    if (!perms.has("APPROVE_MICRO_JOBS") && !perms.has("EDIT_SERVICES_AND_RATES") && !perms.has("MANAGE_APP_SETTINGS")) {
+      return forbidden();
+    }
+    const b = await readJson(request);
+    const sub = await env.DB.prepare("SELECT * FROM typing_submissions WHERE id = ?").bind(b.targetId).first();
+    if (!sub) return json({ success: false, message: "Typing submission not found" }, 404);
+    if (sub.status !== "PENDING") return json({ success: false, message: "Already reviewed" }, 400);
+    const nextStatus = b.status === "APPROVED" ? "APPROVED" : "REJECTED";
+    if (nextStatus === "APPROVED") {
+      const reward = 0.50;
+      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reward, sub.uid).run();
+      await insertTx(env, sub.uid, "TYPING_JOB", "Typing Job Approved (50 Poisha)", reward, true, 0);
+    }
+    await env.DB.prepare("UPDATE typing_submissions SET status = ? WHERE id = ?").bind(nextStatus, sub.id).run();
+    return json({ success: true, message: `Typing submission ${nextStatus}` });
+  }
+
+  if (method === "POST" && path === "/api/v1/superadmin/uid/edit") {
+    if (!perms.has("CHANGE_UID")) return forbidden();
+    const b = await readJson(request);
+    if (!/^\d{10}$/.test(b.newUid || "")) return json({ success: false, message: "UID must be exactly 10 digits" }, 400);
+    const conflict = await env.DB.prepare("SELECT 1 FROM users WHERE uid = ?").bind(b.newUid).first();
+    if (conflict) return json({ success: false, message: "UID already in use" }, 409);
+
+    await env.DB.batch([
+      env.DB.prepare("UPDATE users SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE users SET referral_code_used = ? WHERE referral_code_used = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE transactions SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE micro_jobs SET publisher_uid = ? WHERE publisher_uid = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE resell_products SET publisher_uid = ? WHERE publisher_uid = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE smm_platforms SET creator_uid = ? WHERE creator_uid = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE smm_submissions SET creator_uid = ? WHERE creator_uid = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE smm_submissions SET user_uid = ? WHERE user_uid = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE resell_orders SET buyer_uid = ? WHERE buyer_uid = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE sessions SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid)
+    ]);
+    await logAudit(env, actor, "EDIT_UID", b.newUid, `Changed ${b.currentUid} -> ${b.newUid}: ${b.reason || ""}`);
+    return json({ success: true, message: "UID updated" });
+  }
+
+  if (method === "POST" && path === "/api/v1/superadmin/withdrawals/review") {
+    if (normalizeEnum(actor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER") === "MODERATOR") return forbidden();
+    if (actor.role !== "SUPER_ADMIN" && !perms.has("MANAGE_WITHDRAWALS")) return forbidden();
+    const b = await readJson(request);
+    const wd = await env.DB.prepare("SELECT * FROM withdrawals WHERE id = ?").bind(b.targetId).first();
+    if (wd && wd.status === "PENDING" && b.status === "REJECTED") {
+      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(wd.gross_amount_bdt + wd.charge_bdt, wd.uid).run();
+    } else if (wd && b.status === "APPROVED") {
+      await env.DB.prepare("UPDATE users SET total_withdrawn_bdt = total_withdrawn_bdt + ? WHERE uid = ?").bind(wd.gross_amount_bdt, wd.uid).run();
+    }
+    await env.DB.prepare("UPDATE withdrawals SET status = ? WHERE id = ?").bind(b.status, b.targetId).run();
+    return json({ success: true, message: "Updated" });
+  }
+
+  if (method === "POST" && path === "/api/v1/superadmin/balance/adjust") {
+    if (normalizeEnum(actor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER") === "MODERATOR") return forbidden();
+    if (!perms.has("CHANGE_BALANCE")) return forbidden();
+    const b = await readJson(request);
+    await env.DB.prepare("UPDATE users SET balance_bdt = MAX(0, balance_bdt + ?) WHERE uid = ?").bind(Number(b.deltaBdt), b.targetUid).run();
+    await insertTx(env, b.targetUid, "ADMIN_ADJUST", b.reason || "Admin adjustment", Math.abs(b.deltaBdt), Number(b.deltaBdt) >= 0, 0);
+    await logAudit(env, actor, "BALANCE_ADJUST", b.targetUid, `${b.deltaBdt} BDT: ${b.reason}`);
+    return json({ success: true, message: "Balance adjusted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/superadmin/account/action") {
+    const b = await readJson(request);
+    if (b.action === "BAN" || b.action === "SUSPEND") {
+      if (!perms.has("BAN_ACCOUNT")) return forbidden();
+      const status = b.action === "BAN" ? "BANNED" : "SUSPENDED";
+      await env.DB.prepare("UPDATE users SET account_status = ? WHERE uid = ?").bind(status, b.targetUid).run();
+    } else if (b.action === "UNBAN" || b.action === "ACTIVATE") {
+      if (!perms.has("UNBAN_ACCOUNT")) return forbidden();
+      await env.DB.prepare("UPDATE users SET account_status = 'ACTIVE' WHERE uid = ?").bind(b.targetUid).run();
+    } else if (b.action === "ASSIGN_BADGE" || b.action === "REMOVE_BADGE") {
+      if (!perms.has("EDIT_USER_PROFILE")) return forbidden();
+      await env.DB.prepare("UPDATE users SET has_blue_verify_badge = ? WHERE uid = ?").bind(b.action === "ASSIGN_BADGE" ? 1 : 0, b.targetUid).run();
+    } else if (b.action === "SET_PLAN" && b.planTier) {
+      if (!perms.has("CHANGE_MEMBERSHIP_PLAN") && !perms.has("EDIT_USER_PROFILE") && !perms.has("MANAGE_MEMBERSHIP_PLANS")) return forbidden();
+      const tier = normalizeEnum(b.planTier, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE");
+      if (tier === "NONE") {
+        await env.DB.prepare(`
+          UPDATE users SET active_plan = 'NONE', plan_days_remaining = 0, plan_purchased_at_ms = 0,
+            plan_expires_at_ms = 0, plan_expired = 0 WHERE uid = ?
+        `).bind(b.targetUid).run();
+      } else {
+        const now = Date.now();
+        const exp = now + 30 * 86400000;
+        await env.DB.prepare(`
+          UPDATE users SET active_plan = ?, plan_days_remaining = 30, plan_purchased_at_ms = ?,
+            plan_expires_at_ms = ?, plan_expired = 0,
+            has_blue_verify_badge = CASE WHEN ? IN ('STANDARD','PREMIUM') THEN 1 ELSE has_blue_verify_badge END
+          WHERE uid = ?
+        `).bind(tier, now, exp, tier, b.targetUid).run();
+      }
+    } else if (b.action === "RENEW_PLAN") {
+      if (!perms.has("CHANGE_MEMBERSHIP_PLAN") && !perms.has("EDIT_USER_PROFILE") && !perms.has("MANAGE_MEMBERSHIP_PLANS")) return forbidden();
+      const target = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(b.targetUid).first();
+      if (!target) return json({ success: false, message: "User not found" }, 404);
+      const tier = normalizeEnum(b.planTier || target.active_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE");
+      if (tier === "NONE") {
+        return json({ success: false, message: "User has no membership plan to renew. Assign a plan first." }, 400);
+      }
+      const now = Date.now();
+      const exp = now + 30 * 86400000;
+      await env.DB.prepare(`
+        UPDATE users SET active_plan = ?, plan_days_remaining = 30, plan_purchased_at_ms = ?,
+          plan_expires_at_ms = ?, plan_expired = 0,
+          has_blue_verify_badge = CASE WHEN ? IN ('STANDARD','PREMIUM') THEN 1 ELSE has_blue_verify_badge END
+        WHERE uid = ?
+      `).bind(tier, now, exp, tier, b.targetUid).run();
+      await insertTx(env, b.targetUid, "PLAN_RENEW", `Admin Renewed ${tier} Plan (30 Days)`, 0, true, 0);
+    } else if (b.action === "DELETE") {
+      if (!perms.has("DELETE_ACCOUNT")) return forbidden();
+      await env.DB.prepare("DELETE FROM users WHERE uid = ?").bind(b.targetUid).run();
+    }
+    await logAudit(env, actor, `ACCOUNT_${b.action}`, b.targetUid, b.reason || "");
+    return json({ success: true, message: "Applied" });
+  }
+
+  if (method === "POST" && path === "/api/v1/superadmin/staff/create-admin") {
+    if (!perms.has("MANAGE_STAFF_ACCOUNTS")) return forbidden();
+    const b = await readJson(request);
+    const seq = await nextSerial(env);
+    const uid = generateUid(seq, b.mobile);
+    const salt = crypto.randomUUID();
+    const hash = await hashPin(b.pin, salt);
+    const pinEnc = await encryptPin(b.pin, env);
+    const totpSecret = generateBase32Secret();
+    await env.DB.prepare(`
+      INSERT INTO users (uid, serial_number, role, name, mobile, address, email, gender, age, country,
+        active_plan, has_blue_verify_badge, account_status, pin_salt, pin_hash, pin_enc, mfa_enabled, totp_secret, totp_linked, granted_permissions_json, created_at_iso)
+      VALUES (?, ?, ?, ?, ?, 'Chittagong, Bangladesh', ?, 'Other', 25, 'Bangladesh', 'PREMIUM', 1, 'ACTIVE', ?, ?, ?, ?, ?, 0, ?, ?)
+    `).bind(uid, seq, b.role || "MODERATOR", b.name, b.mobile, b.email, salt, hash, pinEnc, b.requireTotp ? 1 : 0, totpSecret, JSON.stringify(b.permissions || []), nowIso()).run();
+    const created = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(uid).first();
+    const canSeePin = ["ADMIN", "SUPER_ADMIN"].includes(actor.role);
+    return json({ success: true, data: mapUser(created, canSeePin ? b.pin : null) });
+  }
+
+  if (method === "POST" && path === "/api/v1/superadmin/staff/permissions") {
+    if (!perms.has("MANAGE_STAFF_ACCOUNTS")) return forbidden();
+    const b = await readJson(request);
+    await env.DB.prepare("UPDATE users SET granted_permissions_json = ?, mfa_enabled = ? WHERE uid = ?")
+      .bind(JSON.stringify(b.permissions || []), b.requireTotp ? 1 : 0, b.targetUid).run();
+    if (b.resetPin && b.resetPin.length === 6) {
+      const salt = crypto.randomUUID();
+      const hash = await hashPin(b.resetPin, salt);
+      const pinEnc = await encryptPin(b.resetPin, env);
+      await env.DB.prepare("UPDATE users SET pin_salt = ?, pin_hash = ?, pin_enc = ? WHERE uid = ?").bind(salt, hash, pinEnc, b.targetUid).run();
+    }
+    const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(b.targetUid).first();
+    const canSeePin = ["ADMIN", "SUPER_ADMIN"].includes(actor.role);
+    const decPin = canSeePin ? await decryptPin(updated?.pin_enc, env) : null;
+    return json({ success: true, data: mapUser(updated, decPin) });
+  }
+
+  if (method === "POST" && path === "/api/v1/superadmin/staff/revoke") {
+    if (!perms.has("MANAGE_STAFF_ACCOUNTS")) return forbidden();
+    const adminUid = url.searchParams.get("adminUid") || "";
+    await env.DB.prepare("UPDATE users SET account_status = 'SUSPENDED' WHERE uid = ?").bind(adminUid).run();
+    await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE uid = ?").bind(adminUid).run();
+    return json({ success: true, message: "Revoked" });
+  }
+
+  if (method === "POST" && path === "/api/v1/superadmin/users/edit") {
+    if (!perms.has("EDIT_USER_PROFILE")) return forbidden();
+    const b = await readJson(request);
+    const existing = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(b.targetUid).first();
+    if (!existing) return json({ success: false, message: "User not found" }, 404);
+    const tier = normalizeEnum(b.planTier || existing.active_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE");
+    const status = normalizeEnum(b.accountStatus || existing.account_status, ["ACTIVE", "DEACTIVATED", "SUSPENDED", "BANNED"], "ACTIVE");
+    const now = Date.now();
+    let daysRemaining = safeInt(existing.plan_days_remaining, 0);
+    let purchasedAtMs = safeInt(existing.plan_purchased_at_ms, 0);
+    let expiresAtMs = safeInt(existing.plan_expires_at_ms, 0);
+    let planExpired = safeBool(existing.plan_expired) ? 1 : 0;
+    if (tier === "NONE") {
+      daysRemaining = 0; purchasedAtMs = 0; expiresAtMs = 0; planExpired = 0;
+    } else if (existing.active_plan !== tier || safeBool(existing.plan_expired) || expiresAtMs <= 0) {
+      daysRemaining = 30; purchasedAtMs = now; expiresAtMs = now + 30 * 86400000; planExpired = 0;
+    }
+
+    const canEditPin = ["ADMIN", "SUPER_ADMIN"].includes(actor.role);
+    const newPin = String(b.newPin || "").trim();
+    if (newPin) {
+      if (!canEditPin) return json({ success: false, message: "Only Admin or Super Admin can change user PIN" }, 403);
+      if (!/^\d{6}$/.test(newPin)) return json({ success: false, message: "PIN must be exactly 6 digits" }, 400);
+      const salt = crypto.randomUUID();
+      const hash = await hashPin(newPin, salt);
+      const pinEnc = await encryptPin(newPin, env);
+      await env.DB.prepare("UPDATE users SET pin_salt = ?, pin_hash = ?, pin_enc = ? WHERE uid = ?")
+        .bind(salt, hash, pinEnc, b.targetUid).run();
+    }
+
+    await env.DB.prepare(`
+      UPDATE users SET name=?, mobile=?, email=?, address=?, country=?, active_plan=?,
+        plan_days_remaining=?, plan_purchased_at_ms=?, plan_expires_at_ms=?, plan_expired=?,
+        has_blue_verify_badge=?, account_status=? WHERE uid=?
+    `).bind(
+      b.name, b.mobile, b.email, b.address, b.country, tier,
+      daysRemaining, purchasedAtMs, expiresAtMs, planExpired,
+      b.hasBlueVerifyBadge ? 1 : 0, status, b.targetUid
+    ).run();
+    const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(b.targetUid).first();
+    const decPin = canEditPin ? (newPin || await decryptPin(updated?.pin_enc, env)) : null;
+    return json({ success: true, data: mapUser(updated, decPin) });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/settings/company-rates") {
+    if (!perms.has("MANAGE_APP_SETTINGS") && !perms.has("EDIT_SERVICES_AND_RATES")) return forbidden();
+    const b = await readJson(request);
+    await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('company_config', ?)")
+      .bind(JSON.stringify(b.companyConfig || {})).run();
+    await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('rates_config', ?)")
+      .bind(JSON.stringify(b.ratesConfig || {})).run();
+    return json({ success: true, message: "Saved" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/settings/withdraw-banks") {
+    if (!perms.has("MANAGE_WITHDRAW_BANKS") && !perms.has("MANAGE_APP_SETTINGS")) return forbidden();
+    const b = await readJson(request);
+    const payload = {
+      bkashEnabled: b.bkashEnabled !== false,
+      nagadEnabled: b.nagadEnabled !== false,
+      redotpayEnabled: b.redotpayEnabled !== false,
+      swiftEnabled: b.swiftEnabled !== false
+    };
+    await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('withdraw_banks', ?)")
+      .bind(JSON.stringify(payload)).run();
+    return json({ success: true, data: payload });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/app-update") {
+    if (!perms.has("MANAGE_APP_UPDATES") && !perms.has("MANAGE_APP_SETTINGS")) return forbidden();
+    const b = await readJson(request);
+    const payload = {
+      title: String(b.title || "").trim(),
+      linkUrl: String(b.linkUrl || "").trim(),
+      latestVersionCode: Math.max(0, safeInt(b.latestVersionCode, 0))
+    };
+    await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('app_update_popup', ?)")
+      .bind(JSON.stringify(payload)).run();
+    return json({ success: true, data: payload });
+  }
+
+  if (method === "DELETE" && path === "/api/v1/admin/app-update") {
+    if (!perms.has("MANAGE_APP_UPDATES") && !perms.has("MANAGE_APP_SETTINGS")) return forbidden();
+    const empty = { title: "", linkUrl: "", latestVersionCode: 0 };
+    await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('app_update_popup', ?)")
+      .bind(JSON.stringify(empty)).run();
+    return json({ success: true, data: empty });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/promos/upsert") {
+    if (!perms.has("MANAGE_APP_SETTINGS") && !perms.has("MANAGE_MEMBERSHIP_PLANS")) return forbidden();
+    const b = await readJson(request);
+    const id = b.id || `prm_${crypto.randomUUID().slice(0, 8)}`;
+    const code = String(b.code || "").trim().toUpperCase();
+    if (!code) return json({ success: false, message: "Promo code required" }, 400);
+    const iso = nowIso();
+    await env.DB.prepare(`
+      INSERT INTO promo_codes (id, code, discount_bdt, active, created_at_iso) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET code=excluded.code, discount_bdt=excluded.discount_bdt, active=excluded.active
+    `).bind(id, code, safeNum(b.discountBdt, 0), b.active === false ? 0 : 1, iso).run();
+    const saved = await safeFirst(env, "SELECT * FROM promo_codes WHERE id = ?", [id]);
+    return json({ success: true, data: { id: saved.id, code: saved.code, discountBdt: safeNum(saved.discount_bdt, 0), active: safeBool(saved.active), createdAtIso: saved.created_at_iso } });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/promos/")) {
+    if (!perms.has("MANAGE_APP_SETTINGS") && !perms.has("MANAGE_MEMBERSHIP_PLANS")) return forbidden();
+    await env.DB.prepare("DELETE FROM promo_codes WHERE id = ?").bind(path.split("/").pop()).run();
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/categories/upsert") {
+    if (!perms.has("EDIT_CONTENT_MARKETPLACE") && !perms.has("MANAGE_APP_SETTINGS")) return forbidden();
+    const b = await readJson(request);
+    const targetType = String(b.targetType || "JOB").toUpperCase() === "PRODUCT" ? "PRODUCT" : "JOB";
+    const name = String(b.name || "").trim();
+    if (!name) return json({ success: false, message: "Category name required" }, 400);
+    const id = `cat_${crypto.randomUUID().slice(0, 8)}`;
+    await env.DB.prepare("INSERT INTO marketplace_categories (id, target_type, name) VALUES (?, ?, ?)").bind(id, targetType, name).run();
+    return json({ success: true, data: { id, targetType, name } });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/categories/")) {
+    if (!perms.has("EDIT_CONTENT_MARKETPLACE") && !perms.has("MANAGE_APP_SETTINGS")) return forbidden();
+    await env.DB.prepare("DELETE FROM marketplace_categories WHERE id = ?").bind(path.split("/").pop()).run();
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/discover/groups/upsert") {
+    if (!perms.has("MANAGE_APP_SETTINGS") && !perms.has("EDIT_CONTENT_MARKETPLACE")) return forbidden();
+    const b = await readJson(request);
+    const id = b.id || `grp_${crypto.randomUUID().slice(0, 8)}`;
+    const existing = await safeFirst(env, "SELECT * FROM discover_groups WHERE id = ?", [id]);
+    let code5 = existing?.code5;
+    if (!code5) {
+      const maxRow = await safeFirst(env, "SELECT COALESCE(MAX(CAST(code5 AS INTEGER)), 10000) + 1 AS nxt FROM discover_groups");
+      code5 = String(Math.max(10001, safeInt(maxRow?.nxt, 10001)));
+    }
+    const allowedPlans = Array.isArray(b.allowedPlans) && b.allowedPlans.length ? b.allowedPlans : ["PREMIUM"];
+    const iso = existing?.created_at_iso || nowIso();
+    await env.DB.prepare(`
+      INSERT INTO discover_groups (id, code5, name, description, avatar_url, allowed_plans_json, allow_member_messages, creator_uid, created_at_iso)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, avatar_url=excluded.avatar_url,
+      allowed_plans_json=excluded.allowed_plans_json, allow_member_messages=excluded.allow_member_messages
+    `).bind(id, code5, b.name || "Group", b.description || "", bVal(b.avatarUrl), JSON.stringify(allowedPlans), b.allowMemberMessages === false ? 0 : 1, actor.uid, iso).run();
+    const saved = await safeFirst(env, "SELECT * FROM discover_groups WHERE id = ?", [id]);
+    return json({ success: true, data: mapDiscoverGroup(saved) });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/discover/groups/")) {
+    if (!perms.has("MANAGE_APP_SETTINGS") && !perms.has("EDIT_CONTENT_MARKETPLACE")) return forbidden();
+    const gid = path.split("/").pop();
+    await env.DB.prepare("DELETE FROM discover_group_members WHERE group_id = ?").bind(gid).run();
+    await env.DB.prepare("DELETE FROM discover_group_messages WHERE group_id = ?").bind(gid).run();
+    await env.DB.prepare("DELETE FROM discover_group_call_participants WHERE group_id = ?").bind(gid).run();
+    await env.DB.prepare("DELETE FROM discover_groups WHERE id = ?").bind(gid).run();
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/content/jobs/upsert") {
+    const b = await readJson(request);
+    const id = b.id || `job_${crypto.randomUUID().slice(0, 8)}`;
+    const proofFieldsJson = JSON.stringify(Array.isArray(b.proofFields) ? b.proofFields : []);
+    const regionType = String(b.regionType || "LOCAL").toUpperCase() === "INTERNATIONAL" ? "INTERNATIONAL" : "LOCAL";
+    await env.DB.prepare(`
+      INSERT INTO micro_jobs (id, publisher_uid, title, description, category_id, category_name, thumbnails_json, proof_fields_json, price_per_slot_bdt, total_slots, remaining_slots, status, region_type, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET title=excluded.title, description=excluded.description, category_id=excluded.category_id, category_name=excluded.category_name,
+      proof_fields_json=excluded.proof_fields_json, price_per_slot_bdt=excluded.price_per_slot_bdt, total_slots=excluded.total_slots, remaining_slots=excluded.remaining_slots, status=excluded.status, region_type=excluded.region_type
+    `).bind(id, actor.uid, b.title || "", b.description || "", b.categoryId || "social", b.categoryName || b.categoryId || "Social Tasks", JSON.stringify(Array.isArray(b.thumbnails) ? b.thumbnails : []), proofFieldsJson, safeNum(b.pricePerSlotBdt, 0), safeInt(b.totalSlots, 0), safeInt(b.remainingSlots, 0), b.status || "APPROVED", regionType, Date.now()).run();
+    return json({ success: true, data: mapJob(await env.DB.prepare("SELECT * FROM micro_jobs WHERE id = ?").bind(id).first()) });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/content/jobs/")) {
+    await env.DB.prepare("DELETE FROM micro_jobs WHERE id = ?").bind(path.split("/").pop()).run();
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/content/ads/upsert") {
+    const b = await readJson(request);
+    const id = b.id || `ad_${crypto.randomUUID().slice(0, 8)}`;
+    const dDays = safeInt(b.durationDays, 30);
+    const dHours = safeInt(b.durationHours, dDays * 24);
+    await env.DB.prepare(`
+      INSERT INTO ad_banners (id, publisher_uid, media_url, is_video, title, duration_days, duration_hours, status, target_url, view_count, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      ON CONFLICT(id) DO UPDATE SET media_url=excluded.media_url, is_video=excluded.is_video, title=excluded.title, duration_days=excluded.duration_days, duration_hours=excluded.duration_hours, status=excluded.status, target_url=excluded.target_url
+    `).bind(id, actor.uid, b.mediaUrl || "", b.isVideo ? 1 : 0, b.title || "", dDays, dHours, b.status || "ACTIVE", bVal(b.targetUrl), Date.now()).run();
+    return json({ success: true, data: mapAd(await env.DB.prepare("SELECT * FROM ad_banners WHERE id = ?").bind(id).first()) });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/content/ads/")) {
+    const id = path.split("/").pop();
+    const row = await safeFirst(env, "SELECT media_url FROM ad_banners WHERE id = ?", [id]);
+    await env.DB.prepare("DELETE FROM ad_banners WHERE id = ?").bind(id).run();
+    if (row?.media_url) await deleteR2ByPublicUrl(env, row.media_url);
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/content/banners/upsert") {
+    const b = await readJson(request);
+    const id = b.id || `bnr_${crypto.randomUUID().slice(0, 8)}`;
+    await env.DB.prepare("INSERT OR REPLACE INTO home_banners (id, image_url, title, target_url) VALUES (?, ?, ?, ?)")
+      .bind(id, b.imageUrl || "", b.title || "", bVal(b.targetUrl)).run();
+    return json({ success: true, data: { id, imageUrl: b.imageUrl || "", title: b.title || "", targetUrl: bVal(b.targetUrl) } });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/content/banners/")) {
+    const id = path.split("/").pop();
+    const row = await safeFirst(env, "SELECT image_url FROM home_banners WHERE id = ?", [id]);
+    await env.DB.prepare("DELETE FROM home_banners WHERE id = ?").bind(id).run();
+    if (row?.image_url) await deleteR2ByPublicUrl(env, row.image_url);
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/content/products/upsert") {
+    const b = await readJson(request);
+    const id = b.id || `prod_${crypto.randomUUID().slice(0, 8)}`;
+    const regionType = String(b.regionType || "LOCAL").toUpperCase() === "INTERNATIONAL" ? "INTERNATIONAL" : "LOCAL";
+    const variantsJson = JSON.stringify(Array.isArray(b.variants) ? b.variants : []);
+    await env.DB.prepare(`
+      INSERT INTO resell_products (id, product_code, publisher_uid, title, description, category, images_json, variants_json, admin_price_bdt, resell_price_bdt, stock_slots, region_type, status, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET product_code=excluded.product_code, title=excluded.title, description=excluded.description, category=excluded.category,
+      variants_json=excluded.variants_json, admin_price_bdt=excluded.admin_price_bdt, resell_price_bdt=excluded.resell_price_bdt, stock_slots=excluded.stock_slots, region_type=excluded.region_type, status=excluded.status
+    `).bind(id, b.productCode || "", actor.uid, b.title || "", b.description || "", b.category || "General", JSON.stringify(Array.isArray(b.images) ? b.images : []), variantsJson, safeNum(b.adminPriceBdt, 0), safeNum(b.resellPriceBdt, 0), safeInt(b.stockSlots, 0), regionType, b.status || "APPROVED", Date.now()).run();
+    return json({ success: true, data: mapProduct(await env.DB.prepare("SELECT * FROM resell_products WHERE id = ?").bind(id).first()) });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/content/products/")) {
+    await env.DB.prepare("DELETE FROM resell_products WHERE id = ?").bind(path.split("/").pop()).run();
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/content/notices/upsert") {
+    const b = await readJson(request);
+    const id = b.id || `ntc_${crypto.randomUUID().slice(0, 8)}`;
+    const iso = nowIso();
+    await env.DB.prepare("INSERT OR REPLACE INTO notices (id, title, body_text, attachment_url, attachment_type, created_at_iso) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(id, b.title || "", b.bodyText || "", bVal(b.attachmentUrl), b.attachmentType || "TEXT", iso).run();
+    return json({ success: true, data: { id, title: b.title || "", bodyText: b.bodyText || "", attachmentUrl: bVal(b.attachmentUrl), attachmentType: b.attachmentType || "TEXT", createdAtIso: iso } });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/content/notices/")) {
+    await env.DB.prepare("DELETE FROM notices WHERE id = ?").bind(path.split("/").pop()).run();
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/feed/upsert") {
+    if (!perms.has("MANAGE_FEED") && !perms.has("EDIT_CONTENT_MARKETPLACE") && !perms.has("MANAGE_NOTICES")) return forbidden();
+    const b = await readJson(request);
+    const id = b.id || `feed_${crypto.randomUUID().slice(0, 8)}`;
+    const iso = nowIso();
+    const now = Date.now();
+    const mType = normalizeEnum(b.mediaType || "TEXT", ["TEXT", "PHOTO", "VIDEO"], "TEXT");
+    await env.DB.prepare(`
+      INSERT INTO feed_posts (id, author_uid, author_name, title, body, media_type, media_url, created_at_iso, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET title=excluded.title, body=excluded.body, media_type=excluded.media_type, media_url=excluded.media_url
+    `).bind(id, actor.uid, actor.name || actor.uid, String(b.title || ""), String(b.body || ""), mType, bVal(b.mediaUrl), iso, now).run();
+    const saved = await safeFirst(env, "SELECT * FROM feed_posts WHERE id = ?", [id]);
+    return json({ success: true, data: mapFeedPost(saved) });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/feed/")) {
+    if (!perms.has("MANAGE_FEED") && !perms.has("EDIT_CONTENT_MARKETPLACE") && !perms.has("MANAGE_NOTICES")) return forbidden();
+    const id = path.split("/").pop();
+    const row = await safeFirst(env, "SELECT media_url FROM feed_posts WHERE id = ?", [id]);
+    await env.DB.prepare("DELETE FROM feed_posts WHERE id = ?").bind(id).run();
+    if (row?.media_url) await deleteR2ByPublicUrl(env, row.media_url);
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/audio/upsert") {
+    if (!perms.has("MANAGE_AUDIO") && !perms.has("MANAGE_APP_SETTINGS")) return forbidden();
+    const b = await readJson(request);
+    const id = b.id || `aud_${crypto.randomUUID().slice(0, 8)}`;
+    const category = normalizeEnum(b.category || "BOTH", ["BGM", "CALLER_TUNE", "BOTH"], "BOTH");
+    const audioUrl = String(b.audioUrl || "").trim();
+    if (!audioUrl) return json({ success: false, message: "Audio URL required" }, 400);
+    const iso = nowIso();
+    await env.DB.prepare(`
+      INSERT INTO audio_tracks (id, title, category, audio_url, uploaded_by, created_at_iso)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET title=excluded.title, category=excluded.category, audio_url=excluded.audio_url
+    `).bind(id, String(b.title || "Track"), category, audioUrl, actor.uid, iso).run();
+    const saved = await safeFirst(env, "SELECT * FROM audio_tracks WHERE id = ?", [id]);
+    return json({ success: true, data: mapAudioTrack(saved) });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/audio/")) {
+    if (!perms.has("MANAGE_AUDIO") && !perms.has("MANAGE_APP_SETTINGS")) return forbidden();
+    const id = path.split("/").pop();
+    const row = await safeFirst(env, "SELECT audio_url FROM audio_tracks WHERE id = ?", [id]);
+    await env.DB.prepare("DELETE FROM audio_tracks WHERE id = ?").bind(id).run();
+    if (row?.audio_url) await deleteR2ByPublicUrl(env, row.audio_url);
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/services/drive/upsert") {
+    const b = await readJson(request);
+    const id = b.id || `drv_${crypto.randomUUID().slice(0, 8)}`;
+    await env.DB.prepare("INSERT OR REPLACE INTO drive_offers (id, operator_name, title, data_gb, voice_minutes, validity_days, price_bdt, commission_profit_bdt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(id, b.operatorName || "", b.title || "", b.dataGb || "", b.voiceMinutes || "", safeInt(b.validityDays, 30), safeNum(b.priceBdt, 0), safeNum(b.commissionProfitBdt, 0)).run();
+    return json({ success: true, data: mapDrive(await env.DB.prepare("SELECT * FROM drive_offers WHERE id = ?").bind(id).first()) });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/services/drive/")) {
+    await env.DB.prepare("DELETE FROM drive_offers WHERE id = ?").bind(path.split("/").pop()).run();
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/services/topup/upsert") {
+    const b = await readJson(request);
+    const id = b.id || `top_${crypto.randomUUID().slice(0, 8)}`;
+    await env.DB.prepare("INSERT OR REPLACE INTO topup_packages (id, game_name, diamonds_label, price_bdt, cashback_bdt) VALUES (?, ?, ?, ?, ?)")
+      .bind(id, b.gameName || "", b.diamondsLabel || "", safeNum(b.priceBdt, 0), safeNum(b.cashbackBdt, 0)).run();
+    return json({ success: true, data: mapTopUp(await env.DB.prepare("SELECT * FROM topup_packages WHERE id = ?").bind(id).first()) });
+  }
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/services/topup/")) {
+    await env.DB.prepare("DELETE FROM topup_packages WHERE id = ?").bind(path.split("/").pop()).run();
+    return json({ success: true, message: "Deleted" });
+  }
+
+  if (method === "POST" && path === "/api/v1/admin/totp/rotate") {
+    if (actor.role !== "SUPER_ADMIN") return forbidden();
+    const targetUid = url.searchParams.get("uid") || actor.uid;
+    const target = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(targetUid).first();
+    if (!target) return json({ success: false, message: "Account not found" }, 404);
+    const newSecret = generateBase32Secret();
+    await env.DB.prepare("UPDATE users SET totp_secret = ?, totp_linked = 0, mfa_enabled = 1 WHERE uid = ?").bind(newSecret, targetUid).run();
+    await logAudit(env, actor, "ROTATE_TOTP", targetUid, "Rotated Google Authenticator secret");
+    return json({
+      success: true,
+      data: {
+        uid: targetUid,
+        roleLabel: target.role,
+        secretBase32: newSecret,
+        otpAuthUri: `otpauth://totp/Fleearn:${encodeURIComponent(targetUid)}?secret=${newSecret}&issuer=Fleearn`,
+        isAlreadyLinked: false
+      }
+    });
+  }
+
+  // --- Website CMS & Public Portal Management ---
+  const canManageWebsiteCms = actor.role === "SUPER_ADMIN" ||
+    actor.role === "ADMIN" ||
+    perms.has("MANAGE_APP_SETTINGS") ||
+    perms.has("EDIT_CONTENT_MARKETPLACE");
+
+  if (path === "/api/v1/admin/website-cms") {
+    if (!canManageWebsiteCms) return forbidden();
+    if (method === "GET") return await handleGetWebsiteCms(env);
+    if (method === "POST" || method === "PUT" || method === "PATCH") {
+      return await handleSaveWebsiteCms(actor, request, env);
+    }
+  }
+
+  const websiteListConfigs = [
+    { base: "/api/v1/admin/apk-releases", prefix: "apk", column: "apk_releases_json", key: "apkReleases", label: "APK release" },
+    { base: "/api/v1/admin/honorable-persons", prefix: "hon", column: "honorable_persons_json", key: "honorablePersons", label: "honorable person" },
+    { base: "/api/v1/admin/gallery-posts", prefix: "gal", column: "gallery_posts_json", key: "galleryPosts", label: "gallery post" }
+  ];
+  for (const cfg of websiteListConfigs) {
+    if (path === cfg.base || path.startsWith(`${cfg.base}/`)) {
+      if (!canManageWebsiteCms) return forbidden();
+      return await handleWebsiteCmsListRoute(actor, method, path, url, request, env, cfg);
+    }
+  }
+
+  return json({ success: false, message: "Admin route not found" }, 404);
+}
+
+// ---------------- Website CMS Handlers ----------------
+
+async function getOrCreateWebsiteCmsRow(env) {
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO website_cms (id, cms_json, apk_releases_json, honorable_persons_json, gallery_posts_json, updated_at_iso) VALUES ('main', '{}', '[]', '[]', '[]', ?)`
+  ).bind(nowIso()).run();
+  let row = await safeFirst(env, "SELECT * FROM website_cms WHERE id = 'main' LIMIT 1");
+  if (!row) {
+    row = await safeFirst(env, "SELECT * FROM website_cms LIMIT 1");
+  }
+  return row || {
+    id: "main",
+    cms_json: "{}",
+    apk_releases_json: "[]",
+    honorable_persons_json: "[]",
+    gallery_posts_json: "[]",
+    updated_at_iso: nowIso()
+  };
+}
+
+function buildWebsiteCmsPayload(row, companyConfig = {}, ratesConfig = {}) {
+  const cmsObj = safeParseJson(row?.cms_json, {});
+  const apkReleases = safeParseJson(row?.apk_releases_json, []);
+  const honorablePersons = safeParseJson(row?.honorable_persons_json, []);
+  const galleryPosts = safeParseJson(row?.gallery_posts_json, []);
+  return {
+    ...(cmsObj && typeof cmsObj === "object" && !Array.isArray(cmsObj) ? cmsObj : {}),
+    apkReleases: Array.isArray(apkReleases) ? apkReleases : [],
+    honorablePersons: Array.isArray(honorablePersons) ? honorablePersons : [],
+    galleryPosts: Array.isArray(galleryPosts) ? galleryPosts : [],
+    updatedAtIso: String(row?.updated_at_iso || nowIso()),
+    companyConfig,
+    ratesConfig
+  };
+}
+
+async function handleGetWebsiteCms(env) {
+  const row = await getOrCreateWebsiteCmsRow(env);
+  const companyConfig = await getSettingJson(env, "company_config", {});
+  const ratesConfig = await getSettingJson(env, "rates_config", {});
+  return json({
+    success: true,
+    data: buildWebsiteCmsPayload(row, companyConfig, ratesConfig)
+  });
+}
+
+async function handleSaveWebsiteCms(actor, request, env) {
+  const b = await readJson(request);
+  const row = await getOrCreateWebsiteCmsRow(env);
+  const rowId = String(row.id || "main");
+  const existingCms = safeParseJson(row.cms_json, {});
+  let nextApkReleases = safeParseJson(row.apk_releases_json, []);
+  let nextHonorablePersons = safeParseJson(row.honorable_persons_json, []);
+  let nextGalleryPosts = safeParseJson(row.gallery_posts_json, []);
+
+  if (Array.isArray(b.apkReleases)) nextApkReleases = b.apkReleases;
+  else if (Array.isArray(b.apk_releases)) nextApkReleases = b.apk_releases;
+
+  if (Array.isArray(b.honorablePersons)) nextHonorablePersons = b.honorablePersons;
+  else if (Array.isArray(b.honorable_persons)) nextHonorablePersons = b.honorable_persons;
+
+  if (Array.isArray(b.galleryPosts)) nextGalleryPosts = b.galleryPosts;
+  else if (Array.isArray(b.gallery_posts)) nextGalleryPosts = b.gallery_posts;
+
+  const reservedKeys = new Set([
+    "id", "cms", "apkReleases", "apk_releases", "honorablePersons", "honorable_persons",
+    "galleryPosts", "gallery_posts", "updatedAtIso", "updated_at_iso", "companyConfig", "ratesConfig"
+  ]);
+
+  const nextCms = {
+    ...(existingCms && typeof existingCms === "object" && !Array.isArray(existingCms) ? existingCms : {})
+  };
+  if (b.cms && typeof b.cms === "object" && !Array.isArray(b.cms)) {
+    Object.assign(nextCms, b.cms);
+  }
+  if (b && typeof b === "object" && !Array.isArray(b)) {
+    for (const [k, v] of Object.entries(b)) {
+      if (!reservedKeys.has(k)) {
+        nextCms[k] = v;
+      }
+    }
+  }
+
+  const updatedIso = nowIso();
+  await env.DB.prepare(`
+    INSERT INTO website_cms (id, cms_json, apk_releases_json, honorable_persons_json, gallery_posts_json, updated_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      cms_json = excluded.cms_json,
+      apk_releases_json = excluded.apk_releases_json,
+      honorable_persons_json = excluded.honorable_persons_json,
+      gallery_posts_json = excluded.gallery_posts_json,
+      updated_at_iso = excluded.updated_at_iso
+  `).bind(
+    rowId,
+    JSON.stringify(nextCms),
+    JSON.stringify(nextApkReleases),
+    JSON.stringify(nextHonorablePersons),
+    JSON.stringify(nextGalleryPosts),
+    updatedIso
+  ).run();
+
+  await logAudit(env, actor, "EDIT_WEBSITE_CMS", rowId, "Updated website CMS content");
+  const saved = await safeFirst(env, "SELECT * FROM website_cms WHERE id = ?", [rowId]);
+  const companyConfig = await getSettingJson(env, "company_config", {});
+  const ratesConfig = await getSettingJson(env, "rates_config", {});
+  return json({
+    success: true,
+    message: "Website CMS saved",
+    data: buildWebsiteCmsPayload(saved || row, companyConfig, ratesConfig)
+  });
+}
+
+async function handleWebsiteCmsListRoute(actor, method, path, url, request, env, cfg) {
+  const row = await getOrCreateWebsiteCmsRow(env);
+  const rowId = String(row.id || "main");
+  const currentList = safeParseJson(row[cfg.column], []);
+  const normalizedList = Array.isArray(currentList) ? currentList : [];
+  const pathSuffix = path.length > cfg.base.length ? decodeURIComponent(path.slice(cfg.base.length + 1)) : "";
+
+  if (method === "GET") {
+    return json({ success: true, data: normalizedList, [cfg.key]: normalizedList });
+  }
+
+  if (method === "POST" || method === "PUT" || method === "PATCH") {
+    const b = await readJson(request);
+    const bulkList = Array.isArray(b)
+      ? b
+      : Array.isArray(b?.items)
+        ? b.items
+        : Array.isArray(b?.[cfg.key])
+          ? b[cfg.key]
+          : null;
+
+    if (bulkList) {
+      const updatedIso = nowIso();
+      const cleaned = bulkList.map(item => ({
+        ...(item && typeof item === "object" ? item : {}),
+        id: String(item?.id || "").trim() || `${cfg.prefix}_${crypto.randomUUID().slice(0, 8)}`,
+        updatedAtIso: updatedIso
+      }));
+      await env.DB.prepare(`UPDATE website_cms SET ${cfg.column} = ?, updated_at_iso = ? WHERE id = ?`)
+        .bind(JSON.stringify(cleaned), updatedIso, rowId).run();
+      await logAudit(env, actor, `UPSERT_${cfg.prefix.toUpperCase()}`, rowId, `Updated ${cfg.label} list (${cleaned.length} items)`);
+      return json({ success: true, message: "Saved", data: cleaned, items: cleaned, [cfg.key]: cleaned });
+    }
+
+    const itemId = String(b?.id || pathSuffix || url.searchParams.get("id") || "").trim() || `${cfg.prefix}_${crypto.randomUUID().slice(0, 8)}`;
+    const existingIdx = normalizedList.findIndex(it => String(it?.id || "") === itemId);
+    const existingItem = existingIdx >= 0 && typeof normalizedList[existingIdx] === "object" ? normalizedList[existingIdx] : {};
+    const updatedIso = nowIso();
+    const savedItem = {
+      ...existingItem,
+      ...(b && typeof b === "object" ? b : {}),
+      id: itemId,
+      createdAtIso: String(existingItem?.createdAtIso || b?.createdAtIso || updatedIso),
+      updatedAtIso: updatedIso
+    };
+    const nextList = [...normalizedList];
+    if (existingIdx >= 0) {
+      nextList[existingIdx] = savedItem;
+    } else {
+      nextList.unshift(savedItem);
+    }
+
+    await env.DB.prepare(`UPDATE website_cms SET ${cfg.column} = ?, updated_at_iso = ? WHERE id = ?`)
+      .bind(JSON.stringify(nextList), updatedIso, rowId).run();
+    await logAudit(env, actor, `UPSERT_${cfg.prefix.toUpperCase()}`, itemId, `Saved ${cfg.label}`);
+    return json({
+      success: true,
+      message: "Saved",
+      data: savedItem,
+      items: nextList,
+      [cfg.key]: nextList
+    });
+  }
+
+  if (method === "DELETE") {
+    let targetId = String(pathSuffix || url.searchParams.get("id") || "").trim();
+    if (!targetId) {
+      const b = await readJson(request);
+      targetId = String(b?.id || "").trim();
+    }
+    if (!targetId) {
+      return json({ success: false, message: `Missing ${cfg.label} id` }, 400);
+    }
+    const nextList = normalizedList.filter(it => String(it?.id || "") !== targetId);
+    const updatedIso = nowIso();
+    await env.DB.prepare(`UPDATE website_cms SET ${cfg.column} = ?, updated_at_iso = ? WHERE id = ?`)
+      .bind(JSON.stringify(nextList), updatedIso, rowId).run();
+    await logAudit(env, actor, `DELETE_${cfg.prefix.toUpperCase()}`, targetId, `Deleted ${cfg.label}`);
+    return json({
+      success: true,
+      message: "Deleted",
+      data: { id: targetId },
+      items: nextList,
+      [cfg.key]: nextList
+    });
+  }
+
+  return json({ success: false, message: "Method not allowed" }, 405);
+}
+
+// ---------------- Crypto, JWT, TOTP & Safe Query Helpers ----------------
+
+async function safeSelect(env, sql, params = []) {
+  try {
+    const res = await env.DB.prepare(sql).bind(...params).all();
+    return res.results || [];
+  } catch (_e) {
+    return [];
+  }
+}
+
+async function safeFirst(env, sql, params = []) {
+  try {
+    const res = await env.DB.prepare(sql).bind(...params).first();
+    return res || null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+async function createSessionToken(uid, env) {
+  const tokenId = crypto.randomUUID();
+  const exp = Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30;
+  await env.DB.prepare("INSERT INTO sessions (token_id, uid, revoked, expires_at, created_at) VALUES (?, ?, 0, ?, ?)")
+    .bind(tokenId, uid, exp, Math.floor(Date.now() / 1000)).run();
+  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const payload = base64UrlEncode(JSON.stringify({ sub: uid, jti: tokenId, exp }));
+  const sig = await hmacSha256Base64Url(getSigningSecret(env), `${header}.${payload}`);
+  return `${header}.${payload}.${sig}`;
+}
+
+async function requireAuth(request, env) {
+  const authHeader = request.headers.get("Authorization") || "";
+  if (!authHeader.startsWith("Bearer ")) {
+    return { error: json({ success: false, message: "Authentication required" }, 401) };
+  }
+  const token = authHeader.slice(7).trim();
+  const parts = token.split(".");
+  if (parts.length !== 3) return { error: json({ success: false, message: "Invalid token" }, 401) };
+  const expectedSig = await hmacSha256Base64Url(getSigningSecret(env), `${parts[0]}.${parts[1]}`);
+  if (parts[2] !== expectedSig) return { error: json({ success: false, message: "Invalid signature" }, 401) };
+
+  const payload = safeParseJson(base64UrlDecode(parts[1]), null);
+  if (!payload || !payload.sub || payload.exp < Math.floor(Date.now() / 1000)) {
+    return { error: json({ success: false, message: "Session expired" }, 401) };
+  }
+  const sess = await env.DB.prepare("SELECT * FROM sessions WHERE token_id = ? AND revoked = 0").bind(payload.jti).first();
+  if (!sess) return { error: json({ success: false, message: "Session revoked" }, 401) };
+  const user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(payload.sub).first();
+  if (!user) return { error: json({ success: false, message: "Account not found" }, 401) };
+  return { user, tokenId: payload.jti };
+}
+
+function getSigningSecret(env) {
+  return env.JWT_SECRET || env.FLEEARN_APP_CLIENT_KEY || env.CF_CALLS_TOKEN || "fleearn-ephemeral";
+}
+
+async function hashPin(pin, salt) {
+  const data = new TextEncoder().encode(`${salt}:${pin}`);
+  const buf = await crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function verifyPin(pin, salt, expectedHash) {
+  if (!pin || !salt || !expectedHash) return false;
+  return (await hashPin(pin, salt)) === expectedHash;
+}
+
+async function verifyTotp(secretBase32, code) {
+  if (!secretBase32 || !/^\d{6}$/.test(code || "")) return false;
+  const keyBytes = base32Decode(secretBase32);
+  if (!keyBytes.length) return false;
+  const cryptoKey = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const nowStep = Math.floor(Date.now() / 1000 / 30);
+  for (let delta = -1; delta <= 1; delta++) {
+    const counter = nowStep + delta;
+    const msg = new ArrayBuffer(8);
+    new DataView(msg).setUint32(4, counter, false);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, msg));
+    const offset = sig[sig.length - 1] & 0x0f;
+    const bin = ((sig[offset] & 0x7f) << 24) | ((sig[offset + 1] & 0xff) << 16) | ((sig[offset + 2] & 0xff) << 8) | (sig[offset + 3] & 0xff);
+    if (String(bin % 1000000).padStart(6, "0") === code) return true;
+  }
+  return false;
+}
+
+function generateBase32Secret(len = 20) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bytes = new Uint8Array(len);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map(b => alphabet[b % 32]).join("");
+}
+
+function base32Decode(str) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const clean = str.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0, value = 0;
+  const out = [];
+  for (const ch of clean) {
+    value = (value << 5) | alphabet.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+async function hmacSha256Base64Url(secret, message) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return btoa(String.fromCharCode(...new Uint8Array(sig))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlEncode(str) {
+  return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlDecode(str) {
+  const pad = str.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((str.length + 3) % 4);
+  return decodeURIComponent(escape(atob(pad)));
+}
+
+async function nextSerial(env) {
+  const row = await safeFirst(env, "SELECT COALESCE(MAX(serial_number), 10) + 1 AS next_sn FROM users");
+  return Number(row?.next_sn || 11);
+}
+
+function generateUid(serialNumber, mobile) {
+  const digits = String(mobile || "").replace(/\D/g, "");
+  const uid = digits.length > 10 ? digits.slice(1, 11) : digits.padStart(10, "0");
+  return uid.padStart(10, "0");
+}
+
+function getEffectivePermissions(user) {
+  const roleUpper = normalizeEnum(user.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  if (roleUpper === "SUPER_ADMIN") return new Set(ALL_ADMIN_FUNCTIONS);
+  const custom = safeParseJson(user.granted_permissions_json, [])
+    .map(p => String(p || "").trim().toUpperCase())
+    .filter(p => ALL_ADMIN_FUNCTIONS.includes(p));
+  if (roleUpper === "MODERATOR") return new Set(custom);
+  if (roleUpper === "ADMIN") return custom.length ? new Set(custom) : DEFAULT_ADMIN_FUNCTIONS;
+  return new Set();
+}
+
+async function insertTx(env, uid, type, title, amountBdt, isCredit, feeBdt = 0, status = "COMPLETED") {
+  await env.DB.prepare(`
+    INSERT INTO transactions (id, uid, type, title, amount_bdt, is_credit, fee_bdt, status, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(`tx_${crypto.randomUUID().slice(0, 10)}`, uid, type, title, safeNum(amountBdt, 0), isCredit ? 1 : 0, safeNum(feeBdt, 0), status, nowIso()).run();
+}
+
+async function addCompanyProfit(env, field, delta) {
+  if (!delta || delta <= 0) return;
+  const cur = await getSettingJson(env, "company_profit", { totalCompanyProfitBdt: 0 });
+  cur[field] = safeNum(cur[field], 0) + safeNum(delta, 0);
+  cur.totalCompanyProfitBdt = safeNum(cur.totalCompanyProfitBdt, 0) + safeNum(delta, 0);
+  await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('company_profit', ?)")
+    .bind(JSON.stringify(cur)).run();
+}
+
+async function logAudit(env, actor, action, targetUid, reason) {
+  await env.DB.prepare("INSERT INTO audit_logs (id, actor_uid, actor_role, action, target_uid, reason, created_at_iso) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(`log_${crypto.randomUUID().slice(0, 8)}`, actor.uid, actor.role, action, targetUid || null, reason, nowIso()).run();
+}
+
+async function getSettingJson(env, key, fallback) {
+  const row = await env.DB.prepare("SELECT value_json FROM app_settings WHERE key = ?").bind(key).first();
+  return row ? safeParseJson(row.value_json, fallback) : fallback;
+}
+
+function safeParseJson(str, fallback) {
+  if (str === null || str === undefined || str === "") return fallback;
+  try {
+    const parsed = JSON.parse(str);
+    if (parsed === null || parsed === undefined) return fallback;
+    if (Array.isArray(fallback) && !Array.isArray(parsed)) return fallback;
+    return parsed;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeNum(v, fallback = 0) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function safeInt(v, fallback = 0) {
+  return Math.trunc(safeNum(v, fallback));
+}
+
+function safeBool(v) {
+  return v === true || v === 1 || v === "1" || String(v || "").trim().toLowerCase() === "true";
+}
+
+function normalizeEnum(val, allowed, fallback) {
+  const upper = String(val || "").trim().toUpperCase();
+  return allowed.includes(upper) ? upper : fallback;
+}
+
+async function readJson(request) {
+  return await request.json().catch(() => ({}));
+}
+
+function sanitizeSegment(s) {
+  return String(s).replace(/[^a-zA-Z0-9_-]/g, "") || "uploads";
+}
+
+function sanitizeFileName(s) {
+  return String(s).replace(/[^a-zA-Z0-9._-]/g, "") || `${crypto.randomUUID()}.bin`;
+}
+
+function nowIso() {
+  return new Date().toISOString().slice(0, 16).replace("T", " ");
+}
+
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...corsHeaders() }
+  });
+}
+
+function forbidden() {
+  return json({ success: false, message: "Permission denied" }, 403);
+}
+
+function corsHeaders() {
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Fleearn-Client-Key, X-SuperAdmin-MFA"
+  };
+}
+
+function bVal(v) {
+  return v === undefined ? null : v;
+}
+
+async function requireActivePlan(env, actor) {
+  const fresh = await enforcePlanLifecycle(env, actor);
+  const role = normalizeEnum(fresh.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  if (["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(role)) {
+    return { user: fresh };
+  }
+  const plan = normalizeEnum(fresh.active_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE");
+  if (plan === "NONE" || safeBool(fresh.plan_expired)) {
+    return {
+      error: json({
+        success: false,
+        message: "কাজ করার জন্য অনুগ্রহ করে প্রথমে একটি মেম্বারশিপ প্ল্যান অ্যাক্টিভ করুন"
+      }, 403)
+    };
+  }
+  return { user: fresh };
+}
+
+function getPeriodKeys(nowMs = Date.now()) {
+  const bd = new Date(nowMs + 6 * 3600000);
+  const y = bd.getUTCFullYear();
+  const m = String(bd.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(bd.getUTCDate()).padStart(2, "0");
+  const tmp = new Date(Date.UTC(bd.getUTCFullYear(), bd.getUTCMonth(), bd.getUTCDate()));
+  const dayNum = tmp.getUTCDay() || 7;
+  tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((tmp - yearStart) / 86400000) + 1) / 7);
+  return {
+    dayKey: `${y}-${m}-${d}`,
+    weekKey: `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`,
+    monthKey: `${y}-${m}`,
+    yearKey: `${y}`
+  };
+}
+
+async function getAesKey(env) {
+  const secretBytes = new TextEncoder().encode(env.PIN_CRYPT_KEY || getSigningSecret(env));
+  const digest = await crypto.subtle.digest("SHA-256", secretBytes);
+  return await crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function encryptPin(pin, env) {
+  try {
+    if (!pin) return null;
+    const key = await getAesKey(env);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(String(pin)));
+    const b64Iv = btoa(String.fromCharCode(...iv));
+    const b64Ct = btoa(String.fromCharCode(...new Uint8Array(ct)));
+    return `v1:${b64Iv}:${b64Ct}`;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function decryptPin(pinEnc, env) {
+  try {
+    if (!pinEnc || !String(pinEnc).startsWith("v1:")) return null;
+    const parts = String(pinEnc).split(":");
+    if (parts.length !== 3) return null;
+    const iv = Uint8Array.from(atob(parts[1]), c => c.charCodeAt(0));
+    const ct = Uint8Array.from(atob(parts[2]), c => c.charCodeAt(0));
+    const key = await getAesKey(env);
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+    return new TextDecoder().decode(plain);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function deleteR2ByPublicUrl(env, publicUrl) {
+  try {
+    if (!env.FLEEARN_MEDIA || !publicUrl) return;
+    const u = new URL(String(publicUrl));
+    let key = decodeURIComponent(u.pathname.replace(/^\/+/, ""));
+    if (key.startsWith("api/v1/media/file/")) {
+      key = key.replace("api/v1/media/file/", "");
+    }
+    if (!key || key.includes("..")) return;
+    await env.FLEEARN_MEDIA.delete(key);
+  } catch (_) {}
+}
+
+async function createNotification(env, uid, title, body, kind = "GENERAL", refId = null) {
+  if (!uid) return;
+  try {
+    await env.DB.prepare(`
+      INSERT INTO user_notifications (id, uid, title, body, kind, ref_id, is_read, created_at_iso, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+    `).bind(`ntf_${crypto.randomUUID().slice(0, 10)}`, uid, String(title || ""), String(body || ""), kind, refId, nowIso(), Date.now()).run();
+  } catch (_) {}
+}
+
+let lastSweepAtMs = 0;
+
+async function runLazyAutoSweeps(env) {
+  const now = Date.now();
+  if (now - lastSweepAtMs < 60000) return;
+  lastSweepAtMs = now;
+  const h30 = 30 * 3600000;
+  const d5 = 5 * 86400000;
+
+  try {
+    await env.DB.prepare("UPDATE micro_jobs SET status = 'APPROVED' WHERE status = 'PENDING' AND created_at_ms > 0 AND (? - created_at_ms) >= ?").bind(now, h30).run();
+    await env.DB.prepare("UPDATE resell_products SET status = 'APPROVED' WHERE status = 'PENDING' AND created_at_ms > 0 AND (? - created_at_ms) >= ?").bind(now, h30).run();
+    await env.DB.prepare("UPDATE ad_banners SET status = 'ACTIVE' WHERE status = 'PENDING' AND created_at_ms > 0 AND (? - created_at_ms) >= ?").bind(now, h30).run();
+    await env.DB.prepare("UPDATE ad_banners SET status = 'EXPIRED' WHERE status = 'ACTIVE' AND created_at_ms > 0 AND (? - created_at_ms) >= (COALESCE(NULLIF(duration_hours, 0), duration_days * 24) * 3600000)").bind(now).run();
+
+    const expiredJobSubs = await safeSelect(
+      env,
+      `SELECT s.id, s.job_id, s.worker_uid, j.title AS job_title, j.price_per_slot_bdt
+       FROM job_submissions s INNER JOIN micro_jobs j ON s.job_id = j.id
+       WHERE s.status = 'PENDING' AND s.created_at_ms > 0 AND (? - s.created_at_ms) >= ? LIMIT 50`,
+      [now, h30]
+    );
+    for (const s of expiredJobSubs) {
+      const upd = await env.DB.prepare("UPDATE job_submissions SET status = 'APPROVED' WHERE id = ? AND status = 'PENDING'").bind(s.id).run();
+      if (upd?.meta?.changes > 0) {
+        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(s.price_per_slot_bdt, s.worker_uid).run();
+        await insertTx(env, s.worker_uid, "MICRO_JOB_REWARD", `Auto-Approved (30h): ${s.job_title}`, s.price_per_slot_bdt, true, 0);
+        await createNotification(env, s.worker_uid, "জব অটো-অনুমোদিত", `৩০ ঘণ্টা অতিক্রান্ত হওয়ায় '${s.job_title}' কাজটি স্বয়ংক্রিয়ভাবে অনুমোদিত হয়েছে।`, "JOB_APPROVED", s.id);
+      }
+    }
+
+    const expiredTyping = await safeSelect(
+      env,
+      "SELECT id, uid FROM typing_submissions WHERE status = 'PENDING' AND created_at_ms > 0 AND (? - created_at_ms) >= ? LIMIT 50",
+      [now, h30]
+    );
+    for (const t of expiredTyping) {
+      const upd = await env.DB.prepare("UPDATE typing_submissions SET status = 'APPROVED' WHERE id = ? AND status = 'PENDING'").bind(t.id).run();
+      if (upd?.meta?.changes > 0) {
+        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + 0.50 WHERE uid = ?").bind(t.uid).run();
+        await insertTx(env, t.uid, "TYPING_JOB", "Typing Job Auto-Approved (30h)", 0.50, true, 0);
+        await createNotification(env, t.uid, "টাইপিং জব অনুমোদিত", "৩০ ঘণ্টা অতিক্রান্ত হওয়ায় আপনার টাইপিং জব স্বয়ংক্রিয়ভাবে অনুমোদিত হয়েছে (০.৫০ টাকা)।", "TYPING_APPROVED", t.id);
+      }
+    }
+
+    const expiredOrders = await safeSelect(
+      env,
+      `SELECT o.*, COALESCE(NULLIF(o.publisher_uid, ''), p.publisher_uid, '') AS eff_pub_uid,
+        COALESCE(NULLIF(o.admin_price_bdt, 0), p.admin_price_bdt, o.paid_bdt) AS eff_admin_price
+       FROM resell_orders o LEFT JOIN resell_products p ON o.product_code = p.product_code
+       WHERE o.status = 'PENDING' AND o.created_at_ms > 0 AND (? - o.created_at_ms) >= ? LIMIT 50`,
+      [now, d5]
+    );
+    for (const o of expiredOrders) {
+      const upd = await env.DB.prepare("UPDATE resell_orders SET status = 'REFUNDED', held_released = 1 WHERE id = ? AND status = 'PENDING'").bind(o.id).run();
+      if (upd?.meta?.changes > 0) {
+        const pubUid = o.eff_pub_uid;
+        const adminPrice = safeNum(o.eff_admin_price, 0);
+        if (pubUid && adminPrice > 0) {
+          await env.DB.prepare("UPDATE users SET pending_balance_bdt = MAX(0, pending_balance_bdt - ?) WHERE uid = ?").bind(adminPrice, pubUid).run();
+        }
+        const refund = safeNum(o.paid_bdt, 0);
+        if (refund > 0) {
+          await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(refund, o.buyer_uid).run();
+          await insertTx(env, o.buyer_uid, "RESELL_REFUND", `Auto-Refund (5d): ${o.product_code}`, refund, true, 0);
+        }
+        await env.DB.prepare("UPDATE resell_products SET stock_slots = stock_slots + 1 WHERE product_code = ?").bind(o.product_code).run();
+        await createNotification(env, o.buyer_uid, "অর্ডার অটো-রিফান্ড", "অর্ডারটি অ্যাকশন নেওয়া হয়নি বিধায় রিফান্ড করা হয়েছে", "RESELL_AUTO_REFUND", o.id);
+      }
+    }
+  } catch (_) {}
+}
+
+async function handleGetFeed(env) {
+  const rows = await safeSelect(env, "SELECT * FROM feed_posts ORDER BY created_at_ms DESC, created_at_iso DESC LIMIT 100");
+  return json({ success: true, data: rows.map(mapFeedPost) });
+}
+
+async function handleGetAudioCatalog(env) {
+  const rows = await safeSelect(env, "SELECT * FROM audio_tracks ORDER BY created_at_iso DESC");
+  return json({ success: true, data: rows.map(mapAudioTrack) });
+}
+
+async function handleSetCallerTune(actor, request, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const role = normalizeEnum(freshActor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  const isPrem = role === "ADMIN" || role === "SUPER_ADMIN" || (freshActor.active_plan === "PREMIUM" && !safeBool(freshActor.plan_expired));
+  if (!isPrem) {
+    return json({ success: false, message: "কলার টিউন শুধুমাত্র প্রিমিয়াম প্ল্যানের জন্য" }, 403);
+  }
+  const b = await readJson(request);
+  const urlVal = b.audioUrl ? String(b.audioUrl).trim() : null;
+  await env.DB.prepare("UPDATE users SET caller_tune_url = ? WHERE uid = ?").bind(urlVal, freshActor.uid).run();
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(freshActor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleGetNotifications(actor, env) {
+  const rows = await safeSelect(env, "SELECT * FROM user_notifications WHERE uid = ? ORDER BY created_at_ms DESC, created_at_iso DESC LIMIT 100", [actor.uid]);
+  return json({
+    success: true,
+    data: rows.map(n => ({
+      id: n.id, uid: n.uid, title: n.title, body: n.body,
+      kind: n.kind || "GENERAL", refId: n.ref_id || null,
+      isRead: safeBool(n.is_read), createdAtIso: n.created_at_iso || ""
+    }))
+  });
+}
+
+async function handleMarkNotificationsRead(actor, env) {
+  await env.DB.prepare("UPDATE user_notifications SET is_read = 1 WHERE uid = ? AND is_read = 0").bind(actor.uid).run();
+  return json({ success: true, message: "Marked read" });
+}
+
+async function handleGetWithdrawBanks(env) {
+  const banks = await getSettingJson(env, "withdraw_banks", { bkashEnabled: true, nagadEnabled: true, redotpayEnabled: true, swiftEnabled: true });
+  return json({ success: true, data: banks });
+}
+
+async function handleGetPostedJobSubmissions(actor, env) {
+  await runLazyAutoSweeps(env);
+  const myJobsRows = await safeSelect(
+    env,
+    "SELECT * FROM micro_jobs WHERE publisher_uid = ? ORDER BY created_at_ms DESC",
+    [actor.uid]
+  );
+  const rows = await safeSelect(
+    env,
+    `SELECT s.*, j.title AS job_title, j.publisher_uid AS job_pub_uid, j.price_per_slot_bdt AS reward_bdt,
+      COALESCE(u.name, '') AS worker_name
+     FROM job_submissions s
+     INNER JOIN micro_jobs j ON s.job_id = j.id
+     LEFT JOIN users u ON s.worker_uid = u.uid
+     WHERE j.publisher_uid = ?
+     ORDER BY s.created_at_iso DESC LIMIT 120`,
+    [actor.uid]
+  );
+  return json({
+    success: true,
+    data: {
+      myJobs: myJobsRows.map(mapJob),
+      submissions: rows.map(s => ({
+        id: s.id, jobId: s.job_id, jobTitle: s.job_title || "", publisherUid: s.job_pub_uid || actor.uid,
+        workerUid: s.worker_uid, workerName: s.worker_name || "", proofText: s.proof_text || "",
+        proofMediaUrl: s.proof_media_url || null,
+        proofEntries: safeParseJson(s.proof_entries_json, []),
+        rewardBdt: safeNum(s.reward_bdt, 0),
+        status: s.status || "PENDING", createdAtIso: s.created_at_iso || ""
+      }))
+    }
+  });
+}
+
+async function handleUserReviewJobSubmission(actor, request, env) {
+  return await handlePublisherReviewJobSubmission(actor, request, env);
+}
+
+async function handleGetPublisherChats(actor, env) {
+  const isPub = actor.role === "PUBLISHER";
+  const rows = isPub
+    ? await safeSelect(
+        env,
+        `SELECT c.*, u.name AS peer_name, '' AS peer_org, u.profile_photo_url AS peer_photo_url, NULL AS peer_org_photo
+         FROM publisher_chats c
+         LEFT JOIN users u ON c.buyer_uid = u.uid
+         WHERE c.publisher_uid = ?
+         ORDER BY c.created_at_iso DESC LIMIT 200`,
+        [actor.uid]
+      )
+    : await safeSelect(
+        env,
+        `SELECT c.*, u.name AS peer_name, u.organization_name AS peer_org, u.profile_photo_url AS peer_photo_url, u.organization_photo_url AS peer_org_photo
+         FROM publisher_chats c
+         LEFT JOIN users u ON c.publisher_uid = u.uid
+         WHERE c.buyer_uid = ?
+         ORDER BY c.created_at_iso DESC LIMIT 200`,
+        [actor.uid]
+      );
+  const byPeer = new Map();
+  for (const r of rows) {
+    const peerUid = isPub ? r.buyer_uid : r.publisher_uid;
+    if (!byPeer.has(peerUid)) {
+      const displayName = isPub
+        ? (r.peer_name || r.sender_name || peerUid)
+        : (r.peer_org || r.peer_name || peerUid);
+      byPeer.set(peerUid, {
+        buyerUid: peerUid,
+        buyerName: displayName,
+        buyerPhotoUrl: (isPub ? r.peer_photo_url : (r.peer_org_photo || r.peer_photo_url)) || null,
+        lastMessage: r.message_type === "VOICE" ? "Voice Note" : String(r.content || ""),
+        lastAtIso: r.created_at_iso || ""
+      });
+    }
+  }
+  return json({ success: true, data: [...byPeer.values()] });
+}
+
+function mapUser(u, adminVisiblePin = null) {
+  const perms = safeParseJson(u.granted_permissions_json, [])
+    .map(p => String(p || "").trim().toUpperCase())
+    .filter(p => ALL_ADMIN_FUNCTIONS.includes(p));
+  return {
+    uid: String(u.uid ?? ""),
+    role: normalizeEnum(u.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER"),
+    name: String(u.name ?? ""),
+    fatherName: String(u.father_name ?? ""),
+    profilePhotoUrl: u.profile_photo_url ? String(u.profile_photo_url) : null,
+    mobile: String(u.mobile ?? ""),
+    address: String(u.address ?? ""),
+    email: String(u.email ?? ""),
+    gender: String(u.gender || "Other"),
+    age: safeInt(u.age, 18),
+    country: String(u.country || "Bangladesh"),
+    nidOrBirthReg: u.nid_or_birth_reg ? String(u.nid_or_birth_reg) : null,
+    organizationName: u.organization_name ? String(u.organization_name) : null,
+    organizationEmailOrWeb: u.organization_email_or_web ? String(u.organization_email_or_web) : null,
+    organizationPhotoUrl: u.organization_photo_url ? String(u.organization_photo_url) : null,
+    referralCodeUsed: u.referral_code_used ? String(u.referral_code_used) : null,
+    teamName: u.team_name ? String(u.team_name) : null,
+    activePlan: normalizeEnum(u.active_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE"),
+    planDaysRemaining: safeInt(u.plan_days_remaining, 0),
+    hasBlueVerifyBadge: safeBool(u.has_blue_verify_badge),
+    accountStatus: normalizeEnum(u.account_status, ["ACTIVE", "DEACTIVATED", "SUSPENDED", "BANNED"], "ACTIVE"),
+    balanceBdt: safeNum(u.balance_bdt, 0),
+    pendingBalanceBdt: safeNum(u.pending_balance_bdt, 0),
+    totalWithdrawnBdt: safeNum(u.total_withdrawn_bdt, 0),
+    loginStreakDays: safeInt(u.login_streak_days, 1),
+    accountAgeDays: safeInt(u.account_age_days, 1),
+    createdAtIso: String(u.created_at_iso ?? ""),
+    monthlyWithdrawalsUsed: safeInt(u.monthly_withdrawals_used, 0),
+    dailyActivityPercent: safeInt(u.daily_activity_percent, 0),
+    mfaEnabled: safeBool(u.mfa_enabled),
+    grantedPermissions: perms,
+    planPurchasedAtMs: safeInt(u.plan_purchased_at_ms, 0),
+    planExpiresAtMs: safeInt(u.plan_expires_at_ms, 0),
+    planExpired: safeBool(u.plan_expired),
+    callerTuneUrl: u.caller_tune_url ? String(u.caller_tune_url) : null,
+    adminVisiblePin: adminVisiblePin ? String(adminVisiblePin) : null
+  };
+}
+
+function mapJob(j) {
+  return {
+    id: String(j.id ?? ""), publisherUid: String(j.publisher_uid ?? ""), title: String(j.title ?? ""), description: String(j.description ?? ""),
+    categoryId: String(j.category_id ?? ""), categoryName: String(j.category_name ?? ""),
+    thumbnails: safeParseJson(j.thumbnails_json, []),
+    proofFields: safeParseJson(j.proof_fields_json, []),
+    pricePerSlotBdt: safeNum(j.price_per_slot_bdt, 0), totalSlots: safeInt(j.total_slots, 0),
+    remainingSlots: safeInt(j.remaining_slots, 0), status: String(j.status || "APPROVED"),
+    regionType: String(j.region_type || "LOCAL")
+  };
+}
+
+function mapAd(a) {
+  return {
+    id: String(a.id ?? ""), publisherUid: String(a.publisher_uid ?? ""), mediaUrl: String(a.media_url ?? ""),
+    isVideo: safeBool(a.is_video), title: String(a.title ?? ""), durationDays: safeInt(a.duration_days, 30),
+    durationHours: safeInt(a.duration_hours, safeInt(a.duration_days, 30) * 24),
+    status: String(a.status || "ACTIVE"), targetUrl: a.target_url ? String(a.target_url) : null,
+    viewCount: safeInt(a.view_count, 0)
+  };
+}
+
+function mapProduct(p) {
+  return {
+    id: String(p.id ?? ""), productCode: String(p.product_code ?? ""), publisherUid: String(p.publisher_uid ?? ""),
+    title: String(p.title ?? ""), description: String(p.description ?? ""), category: String(p.category ?? ""),
+    images: safeParseJson(p.images_json, []),
+    variants: safeParseJson(p.variants_json, []),
+    adminPriceBdt: safeNum(p.admin_price_bdt, 0),
+    resellPriceBdt: safeNum(p.resell_price_bdt, 0), stockSlots: safeInt(p.stock_slots, 0),
+    regionType: String(p.region_type || "LOCAL"),
+    status: String(p.status || "APPROVED"),
+    publisherOrgName: p.pub_org_name ? String(p.pub_org_name) : null,
+    publisherOrgPhotoUrl: p.pub_org_photo ? String(p.pub_org_photo) : null
+  };
+}
+
+function mapFeedPost(f) {
+  return {
+    id: String(f.id ?? ""),
+    authorUid: String(f.author_uid ?? ""),
+    authorName: String(f.author_name ?? ""),
+    title: String(f.title ?? ""),
+    body: String(f.body ?? ""),
+    mediaType: normalizeEnum(f.media_type, ["TEXT", "PHOTO", "VIDEO"], "TEXT"),
+    mediaUrl: f.media_url ? String(f.media_url) : null,
+    createdAtIso: String(f.created_at_iso ?? "")
+  };
+}
+
+function mapAudioTrack(t) {
+  return {
+    id: String(t.id ?? ""),
+    title: String(t.title ?? ""),
+    category: normalizeEnum(t.category, ["BGM", "CALLER_TUNE", "BOTH"], "BOTH"),
+    audioUrl: String(t.audio_url ?? ""),
+    uploadedBy: String(t.uploaded_by ?? ""),
+    createdAtIso: String(t.created_at_iso ?? "")
+  };
+}
+
+function mapDrive(d) {
+  return {
+    id: String(d.id ?? ""), operatorName: String(d.operator_name ?? ""), title: String(d.title ?? ""), dataGb: String(d.data_gb ?? ""),
+    voiceMinutes: String(d.voice_minutes ?? ""), validityDays: safeInt(d.validity_days, 30),
+    priceBdt: safeNum(d.price_bdt, 0), commissionProfitBdt: safeNum(d.commission_profit_bdt, 0)
+  };
+}
+
+function mapTopUp(t) {
+  return {
+    id: String(t.id ?? ""), gameName: String(t.game_name ?? ""), diamondsLabel: String(t.diamonds_label ?? ""),
+    priceBdt: safeNum(t.price_bdt, 0), cashbackBdt: safeNum(t.cashback_bdt, 0)
+  };
+}
+
+function mapSmmPlatform(s) {
+  return {
+    id: String(s.id ?? ""), name: String(s.name ?? ""), instructions: String(s.instructions ?? ""),
+    rewardPriceBdt: safeNum(s.reward_price_bdt, 0),
+    tutorialVideoUrl: s.tutorial_video_url ? String(s.tutorial_video_url) : null,
+    credentialFields: safeParseJson(s.credential_fields_json, ["Credential", "Password"]),
+    creatorUid: String(s.creator_uid ?? ""),
+    totalSlots: safeInt(s.total_slots, 0),
+    remainingSlots: safeInt(s.remaining_slots, 0),
+    availableEmailCount: safeInt(s.avail_emails, 0)
+  };
+}
+
+function mapDiscoverGroup(g) {
+  return {
+    id: String(g.id ?? ""),
+    code5: String(g.code5 ?? "10001"),
+    name: String(g.name ?? ""),
+    description: String(g.description ?? ""),
+    avatarUrl: g.avatar_url ? String(g.avatar_url) : null,
+    allowedPlans: safeParseJson(g.allowed_plans_json, ["PREMIUM"]),
+    allowMemberMessages: safeBool(g.allow_member_messages),
+    creatorUid: String(g.creator_uid ?? ""),
+    activeCallRoomId: g.active_call_room_id ? String(g.active_call_room_id) : null,
+    activeCallIsVideo: safeBool(g.active_call_is_video),
+    memberCount: safeInt(g.member_count, 0),
+    createdAtIso: String(g.created_at_iso ?? "")
+  };
+}
+
+function mapP2pCall(c) {
+  const calleeRole = normalizeEnum(c.callee_role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  const calleeIsPremOrStaff = ["ADMIN", "SUPER_ADMIN", "MODERATOR"].includes(calleeRole) ||
+    (normalizeEnum(c.callee_plan, ["NONE", "BASIC", "STANDARD", "PREMIUM"], "NONE") === "PREMIUM" && !safeBool(c.callee_plan_expired));
+  return {
+    callId: String(c.call_id ?? ""),
+    callerUid: String(c.caller_uid ?? ""),
+    callerName: String(c.caller_name ?? ""),
+    calleeUid: String(c.callee_uid ?? ""),
+    calleeName: String(c.callee_name ?? ""),
+    isVideo: safeBool(c.is_video),
+    sdpOffer: c.sdp_offer || null,
+    sdpAnswer: c.sdp_answer || null,
+    callerIceCandidates: safeParseJson(c.caller_ice_json, []),
+    calleeIceCandidates: safeParseJson(c.callee_ice_json, []),
+    status: String(c.status || "RINGING"),
+    calleeCallerTuneUrl: (calleeIsPremOrStaff && c.callee_caller_tune_url) ? String(c.callee_caller_tune_url) : null
+  };
+}
+
+function mapSfuCall(c) {
+  return {
+    callId: String(c.call_id ?? ""), callerUid: String(c.caller_uid ?? ""), callerName: String(c.caller_name ?? ""),
+    calleeUid: String(c.callee_uid ?? ""), calleeName: String(c.callee_name ?? ""), isVideo: safeBool(c.is_video),
+    callerSessionId: String(c.caller_session_id ?? ""), callerTrackName: String(c.caller_track_name ?? ""),
+    calleeSessionId: c.callee_session_id || null, calleeTrackName: c.callee_track_name || null,
+    status: String(c.status || "RINGING")
+  };
+}
