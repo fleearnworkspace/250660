@@ -1040,7 +1040,13 @@ private fun UserPanelRoot(
             }
         }
 
-        if (!(selectedTab == "discover" && isDiscoverChatOpen)) {
+        val showBottomNav = !showDepositScreen &&
+            !showSendMoneyScreen &&
+            jobServiceSubPage == JobServiceSubPage.NONE &&
+            activeHomeAction == null &&
+            !(selectedTab == "discover" && isDiscoverChatOpen)
+
+        if (showBottomNav) {
             FloatingGlassBottomNavBar(
                 tabs = navTabs,
                 selectedRoute = selectedTab,

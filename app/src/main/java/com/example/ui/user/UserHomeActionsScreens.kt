@@ -153,7 +153,7 @@ fun SendMoneyScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(bottom = if (isPinKeypadActive) 290.dp else 118.dp)
+                    .padding(bottom = if (isPinKeypadActive) 290.dp else 32.dp)
             ) {
                 FleearnLuxuryCard(
                     cornerRadius = 24.dp,
@@ -354,7 +354,7 @@ fun WithdrawScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(bottom = if (isPinKeypadActive) 290.dp else 118.dp)
+                    .padding(bottom = if (isPinKeypadActive) 290.dp else 32.dp)
             ) {
                 if (!canWork) {
                     PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
