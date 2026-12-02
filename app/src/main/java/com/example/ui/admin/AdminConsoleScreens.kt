@@ -5,7 +5,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -201,7 +203,7 @@ fun AdminConsoleScreen(
             )
         }
     ) { inner ->
-        Column(modifier = Modifier.fillMaxSize().padding(inner)) {
+        Column(modifier = Modifier.fillMaxSize().padding(inner).imePadding()) {
             ScrollableTabRow(
                 selectedTabIndex = selectedTab.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
                 containerColor = MaterialTheme.colorScheme.background,
@@ -710,7 +712,7 @@ fun AdminConsoleScreen(
             onDismissRequest = { showAdjustBalanceDialog = null },
             title = { Text("Balance Adjustment ($targetUid)") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = delta, onValueChange = { delta = it }, label = { Text("Delta Amount (+/- BDT)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                     OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Audit Reason") })
                 }
@@ -737,7 +739,7 @@ fun AdminConsoleScreen(
             onDismissRequest = { showEditUidDialog = null },
             title = { Text("Change UID ($currentUid)") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = newUid,
                         onValueChange = { if (it.length <= 10) newUid = it.filter(Char::isDigit) },

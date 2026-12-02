@@ -33,7 +33,7 @@ class FleearnDomainTest {
         val tooLow = FleearnDomainEngine.validateWithdrawal(200.0, PlanTier.BASIC, 0, 1000.0)
         assertNotNull(tooLow)
 
-        val limitHit = FleearnDomainEngine.validateWithdrawal(500.0, PlanTier.BASIC, 2, 1000.0)
+        val limitHit = FleearnDomainEngine.validateWithdrawal(500.0, PlanTier.BASIC, 4, 1000.0)
         assertNotNull(limitHit)
 
         val validPremium = FleearnDomainEngine.validateWithdrawal(3000.0, PlanTier.PREMIUM, 10, 3500.0)
@@ -135,7 +135,7 @@ class FleearnDomainTest {
     fun jobPostFee_matchesPlatformRule() {
         val (base, fee) = FleearnDomainEngine.calculateMicroJobTotalWithFee(10.0, 20)
         assertEquals(200.0, base, 0.01)
-        assertEquals(30.0, fee, 0.01)
+        assertEquals(20.0, fee, 0.01)
     }
 
     @Test
@@ -158,25 +158,27 @@ class FleearnDomainTest {
         assertEquals(300.0, PlanTier.BASIC.lifetimePriceBdt, 0.01)
         assertEquals(200.0, PlanTier.PREMIUM.minWithdrawBdt, 0.01)
 
-        // Targets: 4->50, 20->200, 59->500
-        assertEquals(4, FleearnDomainEngine.TARGET_DAILY_COUNT)
-        assertEquals(50.0, FleearnDomainEngine.TARGET_DAILY_BONUS_BDT, 0.01)
+        // Targets: 5->100, 20->250, 50->500, 500->1000
+        assertEquals(5, FleearnDomainEngine.TARGET_DAILY_COUNT)
+        assertEquals(100.0, FleearnDomainEngine.TARGET_DAILY_BONUS_BDT, 0.01)
         assertEquals(20, FleearnDomainEngine.TARGET_WEEKLY_COUNT)
-        assertEquals(200.0, FleearnDomainEngine.TARGET_WEEKLY_BONUS_BDT, 0.01)
-        assertEquals(59, FleearnDomainEngine.TARGET_MONTHLY_COUNT)
+        assertEquals(250.0, FleearnDomainEngine.TARGET_WEEKLY_BONUS_BDT, 0.01)
+        assertEquals(50, FleearnDomainEngine.TARGET_MONTHLY_COUNT)
         assertEquals(500.0, FleearnDomainEngine.TARGET_MONTHLY_BONUS_BDT, 0.01)
+        assertEquals(500, FleearnDomainEngine.TARGET_YEARLY_COUNT)
+        assertEquals(1000.0, FleearnDomainEngine.TARGET_YEARLY_BONUS_BDT, 0.01)
 
-        // Typing reward = 0.50 BDT, SMM placement fee = 20 BDT (email option disabled), Ad 3h cooldown = 10_800_000 ms
+        // Typing reward = 0.50 BDT, SMM placement fee = 20 BDT (email option disabled), Ad 40m cooldown = 2_400_000 ms
         assertEquals(0.50, FleearnDomainEngine.TYPING_JOB_REWARD_BDT, 0.001)
         assertEquals(20.0, FleearnDomainEngine.SMM_PLACEMENT_FEE_BDT, 0.001)
         assertEquals(0.0, FleearnDomainEngine.SMM_EMAIL_PRICE_BDT, 0.001)
-        assertEquals(10_800_000L, FleearnDomainEngine.AD_VIEW_COOLDOWN_MS)
+        assertEquals(2_400_000L, FleearnDomainEngine.AD_VIEW_COOLDOWN_MS)
 
-        // Tiered reselling placement fees: <500 => 25, 500..1000 => 50, >1000 => 100
-        assertEquals(25.0, FleearnDomainEngine.calculateResellPlacementFee(499.0), 0.01)
+        // 10% reselling placement fee of Admin Price
+        assertEquals(49.9, FleearnDomainEngine.calculateResellPlacementFee(499.0), 0.01)
         assertEquals(50.0, FleearnDomainEngine.calculateResellPlacementFee(500.0), 0.01)
-        assertEquals(50.0, FleearnDomainEngine.calculateResellPlacementFee(1000.0), 0.01)
-        assertEquals(100.0, FleearnDomainEngine.calculateResellPlacementFee(1001.0), 0.01)
+        assertEquals(100.0, FleearnDomainEngine.calculateResellPlacementFee(1000.0), 0.01)
+        assertEquals(100.1, FleearnDomainEngine.calculateResellPlacementFee(1001.0), 0.01)
 
         // Promo code discount clamps at 0
         assertEquals(250.0, FleearnDomainEngine.applyPromoDiscount(300.0, 50.0), 0.01)
@@ -279,9 +281,17 @@ class FleearnDomainTest {
     }
 
     @Test
-    fun formatMoney_usesBdtFsdUnifiedFormatWithExactDecimals() {
-        assertEquals("10.95 BDT/FSD", com.example.core.localization.formatMoney(10.95))
-        assertEquals("500 BDT/FSD", com.example.core.localization.formatMoney(500.0))
-        assertEquals("1,000.50 BDT/FSD", com.example.core.localization.formatMoney(1000.5))
+    fun formatMoney_formatsBdtFsdAndUsdWithExactDecimals() {
+        assertEquals("৳10.95 BDT", com.example.core.localization.formatMoney(10.95, com.example.core.localization.AppCurrency.BDT))
+        assertEquals("৳500 BDT", com.example.core.localization.formatMoney(500.0, com.example.core.localization.AppCurrency.BDT))
+        assertEquals("৳1,000.50 BDT", com.example.core.localization.formatMoney(1000.5, com.example.core.localization.AppCurrency.BDT))
+        assertEquals("1 FSD", com.example.core.localization.formatMoney(130.0, com.example.core.localization.AppCurrency.FSD))
+        assertEquals("$1 USD", com.example.core.localization.formatMoney(130.0, com.example.core.localization.AppCurrency.USD))
+    }
+
+    @Test
+    fun networkModule_normalizedBaseUrlPointsToNewWorker() {
+        val baseUrl = com.example.data.remote.NetworkModule.normalizedBaseUrl()
+        assertEquals("https://250660.fleearnworkspace.workers.dev/", baseUrl)
     }
 }

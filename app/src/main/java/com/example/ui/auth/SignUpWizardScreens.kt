@@ -40,11 +40,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import coil.compose.AsyncImage
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import com.example.core.crypto.TotpManager
 import com.example.domain.model.TeamInfo
 import com.example.ui.admin.TotpQrCodeCanvas
+import com.example.ui.components.FleearnCustomPinKeyboard
 import com.example.ui.components.FleearnDarkInputField
 import com.example.ui.components.FleearnLuxuryCard
+import com.example.ui.components.FleearnPinInputField
 import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.components.FleearnTrackedLabel
 import com.example.ui.components.dashedRoundedBorder
@@ -134,6 +139,10 @@ fun SignUpWizardScreen(
     // Page 5 (PIN)
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    var activeSignUpPinField by remember { mutableIntStateOf(0) } // 0 = none, 1 = pin, 2 = confirmPin
+    LaunchedEffect(page) {
+        if (page != 5) activeSignUpPinField = 0
+    }
 
     // Page 6 (Optional Google Authenticator 2FA)
     var enableTwoFactor by remember { mutableStateOf(false) }
@@ -169,7 +178,9 @@ fun SignUpWizardScreen(
     }
 
     val handleBack: () -> Unit = {
-        if (page > 1 && page < 8) {
+        if (page == 5 && activeSignUpPinField != 0) {
+            activeSignUpPinField = 0
+        } else if (page > 1 && page < 8) {
             page--
         } else {
             onBack()
@@ -201,9 +212,16 @@ fun SignUpWizardScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = 14.dp,
+                    bottom = if (page == 5 && activeSignUpPinField != 0) 280.dp else 18.dp
+                )
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -650,33 +668,32 @@ fun SignUpWizardScreen(
                         Text("Set 6-Digit PIN", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(16.dp))
                         FleearnTrackedLabel("6-DIGIT PIN")
-                        FleearnDarkInputField(
+                        FleearnPinInputField(
                             value = pin,
-                            onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
                             placeholder = "6-digit PIN",
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            textAlign = TextAlign.Center,
-                            textStyle = MaterialTheme.typography.titleMedium.copy(letterSpacing = 4.sp),
+                            isActive = activeSignUpPinField == 1,
+                            onActivate = { activeSignUpPinField = 1 },
                             testTag = "signup_pin_input"
                         )
                         Spacer(Modifier.height(16.dp))
                         FleearnTrackedLabel("CONFIRM 6-DIGIT PIN")
-                        FleearnDarkInputField(
+                        FleearnPinInputField(
                             value = confirmPin,
-                            onValueChange = { if (it.length <= 6) confirmPin = it.filter(Char::isDigit) },
                             placeholder = "Repeat 6-digit PIN",
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            textAlign = TextAlign.Center,
-                            textStyle = MaterialTheme.typography.titleMedium.copy(letterSpacing = 4.sp),
+                            isActive = activeSignUpPinField == 2,
+                            isError = confirmPin.isNotEmpty() && pin != confirmPin,
+                            supportingText = if (confirmPin.isNotEmpty() && pin != confirmPin) "PINs do not match" else null,
+                            onActivate = { activeSignUpPinField = 2 },
                             testTag = "signup_confirm_pin_input"
                         )
                         Spacer(Modifier.height(22.dp))
                         val canNext = pin.length == 6 && pin == confirmPin
                         FleearnPrimaryButton(
                             text = "Continue",
-                            onClick = { page = 6 },
+                            onClick = {
+                                activeSignUpPinField = 0
+                                page = 6
+                            },
                             enabled = canNext,
                             modifier = Modifier.fillMaxWidth(),
                             testTag = "signup_pin_continue_btn"
@@ -1050,6 +1067,39 @@ fun SignUpWizardScreen(
                 )
             }
             Spacer(Modifier.height(20.dp))
+        }
+
+        AnimatedVisibility(
+            visible = page == 5 && activeSignUpPinField != 0,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            FleearnCustomPinKeyboard(
+                onDigit = { d ->
+                    when (activeSignUpPinField) {
+                        1 -> if (pin.length < 6) pin += d
+                        2 -> if (confirmPin.length < 6) confirmPin += d
+                    }
+                },
+                onDelete = {
+                    when (activeSignUpPinField) {
+                        1 -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
+                        2 -> if (confirmPin.isNotEmpty()) confirmPin = confirmPin.dropLast(1)
+                    }
+                },
+                onNext = {
+                    when (activeSignUpPinField) {
+                        1 -> activeSignUpPinField = 2
+                        2 -> {
+                            activeSignUpPinField = 0
+                            if (pin.length == 6 && pin == confirmPin) {
+                                page = 6
+                            }
+                        }
+                    }
+                }
+            )
         }
     }
 }

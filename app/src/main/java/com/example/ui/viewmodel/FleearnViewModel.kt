@@ -10,6 +10,7 @@ import com.example.core.launcher.AppIconSwitcher
 import com.example.core.localization.AppCurrency
 import com.example.core.localization.AppLanguage
 import com.example.core.rtc.CloudflareSfuManager
+import com.example.core.security.BiometricAuthManager
 import com.example.data.local.*
 import com.example.data.remote.*
 import com.example.data.repository.FleearnRepository
@@ -109,6 +110,10 @@ data class FleearnUiState(
     val language: AppLanguage get() = AppLanguage.fromCode(preferences.languageCode)
     val currency: AppCurrency get() = AppCurrency.fromCode(preferences.currencyCode)
     val isBackendConfigured: Boolean get() = !NetworkModule.isUsingPlaceholderBackend()
+    val isCurrentUserPremiumActive: Boolean
+        get() = currentUser?.let { it.activePlan == PlanTier.PREMIUM && !it.planExpired } == true
+    val isCurrentUserBiometricEnabled: Boolean
+        get() = isCurrentUserPremiumActive && (currentUser?.uid in preferences.biometricEncryptedPins)
 }
 
 class FleearnViewModel(application: Application) : AndroidViewModel(application) {
@@ -125,6 +130,9 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
 
     private val _uiState = MutableStateFlow(FleearnUiState())
     val uiState: StateFlow<FleearnUiState> = _uiState.asStateFlow()
+
+    @Volatile
+    private var sessionVerifiedPin: String? = null
 
     val recentThreads: StateFlow<List<E2EMessageEntity>> = repository.recentThreadsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -513,15 +521,27 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun login(uid: String, pin: String, mfaCode: String? = null) {
+        val cleanUid = uid.trim()
+        val cleanPin = pin.trim()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorBanner = null, statusBanner = null, maintenancePopupTitle = null) }
-            when (val res = repository.login(uid.trim(), pin.trim(), mfaCode?.trim()?.takeIf { it.isNotEmpty() })) {
+            when (val res = repository.login(cleanUid, cleanPin, mfaCode?.trim()?.takeIf { it.isNotEmpty() })) {
                 is LoginOutcome.Authenticated -> {
+                    sessionVerifiedPin = cleanPin
+                    val profile = res.session.profile
+                    val isActivePremium = profile.activePlan == PlanTier.PREMIUM && !profile.planExpired
+                    if (!isActivePremium && profile.uid in _uiState.value.preferences.biometricEncryptedPins) {
+                        repository.removeBiometricEnrollment(profile.uid)
+                    } else if (isActivePremium && profile.uid in _uiState.value.preferences.biometricEncryptedPins) {
+                        BiometricAuthManager.encryptPin(cleanPin)?.let { enc ->
+                            repository.setBiometricEnrollment(profile.uid, profile.name, profile.profilePhotoUrl, enc)
+                        }
+                    }
                     _uiState.update {
                         syncQuizState(
                             it.copy(
                                 isLoading = false,
-                                currentUser = res.session.profile,
+                                currentUser = profile,
                                 adminDashboard = null,
                                 publisherDashboard = null,
                                 transactions = emptyList(),
@@ -530,17 +550,17 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                                 activeGroupInfo = null,
                                 pendingTotpSetup = null,
                                 maintenancePopupTitle = null,
-                                statusBanner = res.message ?: "Welcome back, ${res.session.profile.name}"
+                                statusBanner = res.message ?: "Welcome back, ${profile.name}"
                             )
                         )
                     }
-                    refreshRoleWorkspace(res.session.profile.role)
+                    refreshRoleWorkspace(profile.role)
                 }
                 is LoginOutcome.TotpSetupRequired -> {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            pendingTotpSetup = PendingTotpLoginState(res.setup, pin.trim()),
+                            pendingTotpSetup = PendingTotpLoginState(res.setup, cleanPin),
                             statusBanner = "Link Google Authenticator to activate Admin access."
                         )
                     }
@@ -563,6 +583,137 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+    }
+
+    fun loginWithBiometric(targetUid: String, mfaCode: String? = null) {
+        val cleanUid = targetUid.trim()
+        val encrypted = _uiState.value.preferences.biometricEncryptedPins[cleanUid]
+        val decryptedPin = BiometricAuthManager.decryptPin(encrypted)
+        if (decryptedPin.isNullOrBlank() || decryptedPin.length != 6) {
+            viewModelScope.launch { repository.removeBiometricEnrollment(cleanUid) }
+            showMessage("এই অ্যাকাউন্টের বায়োমেট্রিক ডেটা পাওয়া যায়নি। PIN দিয়ে লগইন করুন।")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null, statusBanner = null, maintenancePopupTitle = null) }
+            when (val res = repository.login(cleanUid, decryptedPin, mfaCode?.trim()?.takeIf { it.isNotEmpty() })) {
+                is LoginOutcome.Authenticated -> {
+                    val profile = res.session.profile
+                    val isActivePremium = profile.activePlan == PlanTier.PREMIUM && !profile.planExpired
+                    if (!isActivePremium) {
+                        sessionVerifiedPin = null
+                        repository.logout()
+                        repository.removeBiometricEnrollment(profile.uid)
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                currentUser = null,
+                                errorBanner = "Biometric Login শুধু সক্রিয় Premium প্ল্যান ইউজারদের জন্য। আপনার Premium প্ল্যান সক্রিয় নয়, তাই PIN দিয়ে লগইন করুন।"
+                            )
+                        }
+                        return@launch
+                    }
+                    sessionVerifiedPin = decryptedPin
+                    repository.setBiometricEnrollment(profile.uid, profile.name, profile.profilePhotoUrl, encrypted!!)
+                    _uiState.update {
+                        syncQuizState(
+                            it.copy(
+                                isLoading = false,
+                                currentUser = profile,
+                                adminDashboard = null,
+                                publisherDashboard = null,
+                                transactions = emptyList(),
+                                referrals = null,
+                                myResellOrders = emptyList(),
+                                activeGroupInfo = null,
+                                pendingTotpSetup = null,
+                                maintenancePopupTitle = null,
+                                statusBanner = "Biometric Login সফল হয়েছে! স্বাগতম, ${profile.name}"
+                            )
+                        )
+                    }
+                    refreshRoleWorkspace(profile.role)
+                }
+                is LoginOutcome.TotpSetupRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            pendingTotpSetup = PendingTotpLoginState(res.setup, decryptedPin),
+                            statusBanner = "Link Google Authenticator to activate Admin access."
+                        )
+                    }
+                }
+                is LoginOutcome.Error -> {
+                    if (res.message.contains("MAINTENANCE_MODE:")) {
+                        val title = res.message.substringAfter("MAINTENANCE_MODE:")
+                            .trim()
+                            .ifBlank { "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে" }
+                        _uiState.update {
+                            it.copy(isLoading = false, errorBanner = null, maintenancePopupTitle = title)
+                        }
+                    } else {
+                        _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun enableBiometricForCurrentUser(pin: String) {
+        val user = _uiState.value.currentUser ?: return
+        val isActivePremium = user.activePlan == PlanTier.PREMIUM && !user.planExpired
+        if (!isActivePremium) {
+            showMessage("Biometric Login ও PIN Bypass শুধু সক্রিয় Premium প্ল্যান ইউজারদের জন্য।")
+            return
+        }
+        val cleanPin = pin.trim()
+        if (cleanPin.length != 6 || cleanPin.any { !it.isDigit() }) {
+            showMessage("সঠিক ৬-ডিজিট PIN দিন।")
+            return
+        }
+        val cachedPin = sessionVerifiedPin
+        if (cachedPin != null && cachedPin != cleanPin) {
+            showMessage("বর্তমান অ্যাকাউন্টের PIN মেলেনি। সঠিক PIN দিন।")
+            return
+        }
+        val encrypted = BiometricAuthManager.encryptPin(cleanPin)
+        if (encrypted.isNullOrBlank()) {
+            showMessage("বায়োমেট্রিক কী সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।")
+            return
+        }
+        sessionVerifiedPin = cleanPin
+        viewModelScope.launch {
+            repository.setBiometricEnrollment(user.uid, user.name, user.profilePhotoUrl, encrypted)
+            _uiState.update {
+                it.copy(statusBanner = "Biometric Login ও PIN Bypass চালু হয়েছে!")
+            }
+        }
+    }
+
+    fun disableBiometricForCurrentUser() {
+        val uid = _uiState.value.currentUser?.uid ?: return
+        viewModelScope.launch {
+            repository.removeBiometricEnrollment(uid)
+            _uiState.update {
+                it.copy(statusBanner = "Biometric Login ও PIN Bypass বন্ধ করা হয়েছে।")
+            }
+        }
+    }
+
+    fun decryptCurrentUserBiometricPin(): String? {
+        val state = _uiState.value
+        if (!state.isCurrentUserBiometricEnabled) {
+            showMessage("Biometric PIN Bypass শুধু সক্রিয় Premium ইউজারদের জন্য যারা এটি চালু করেছেন।")
+            return null
+        }
+        val uid = state.currentUser?.uid ?: return null
+        val decrypted = BiometricAuthManager.decryptPin(state.preferences.biometricEncryptedPins[uid])
+        if (decrypted.isNullOrBlank() || decrypted.length != 6) {
+            viewModelScope.launch { repository.removeBiometricEnrollment(uid) }
+            showMessage("বায়োমেট্রিক PIN পুনরায় সেটআপ করতে হবে।")
+            return null
+        }
+        return decrypted
     }
 
     fun verifyInitialTotpAndLogin(code: String) {
@@ -1353,7 +1504,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(dailyQuizState = nextState, lastQuizAttemptAtMs = nowMs) }
             repository.creditQuizReward(today, nextState.correctCount, 0.0, timedOutOrWrong = true)
             _uiState.update {
-                it.copy(errorBanner = "১০ সেকেন্ড সময় শেষ! এই সেশনের কুইজ লক হয়ে গেছে।")
+                it.copy(errorBanner = "২০ সেকেন্ড সময় শেষ! এই সেশনের কুইজ লক হয়ে গেছে।")
             }
         }
     }
@@ -1683,7 +1834,16 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             when (val res = repository.updatePin(UpdatePinRequest(oldPin, newPin))) {
-                is RepoResult.Success -> _uiState.update { it.copy(isLoading = false, statusBanner = "PIN updated.") }
+                is RepoResult.Success -> {
+                    sessionVerifiedPin = newPin.trim()
+                    val user = _uiState.value.currentUser
+                    if (user != null && _uiState.value.isCurrentUserBiometricEnabled) {
+                        BiometricAuthManager.encryptPin(newPin.trim())?.let { enc ->
+                            repository.setBiometricEnrollment(user.uid, user.name, user.profilePhotoUrl, enc)
+                        }
+                    }
+                    _uiState.update { it.copy(isLoading = false, statusBanner = "PIN updated.") }
+                }
                 is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
             }
         }
@@ -1727,6 +1887,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun logout() {
+        sessionVerifiedPin = null
         viewModelScope.launch {
             AudioPlayerManager.stopAll()
             sfuManager.endCall()
@@ -1751,6 +1912,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun switchSavedAccount(entry: SavedAccountEntry) {
+        sessionVerifiedPin = null
         viewModelScope.launch {
             AudioPlayerManager.stopAll()
             sfuManager.endCall()
@@ -1778,10 +1940,15 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteAccount(pin: String) {
+        val deletedUid = _uiState.value.currentUser?.uid
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             when (val res = repository.deleteAccount(pin)) {
                 is RepoResult.Success -> {
+                    sessionVerifiedPin = null
+                    if (!deletedUid.isNullOrBlank()) {
+                        repository.removeBiometricEnrollment(deletedUid)
+                    }
                     AudioPlayerManager.stopAll()
                     _uiState.update {
                         it.copy(

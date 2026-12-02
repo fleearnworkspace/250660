@@ -155,6 +155,10 @@ class FleearnRepository(
     suspend fun markVerifiedWelcomeSeen(uid: String) = prefs.markVerifiedWelcomeSeen(uid)
     suspend fun setBgmSettings(enabled: Boolean, url: String?, title: String?) = prefs.setBgmSettings(enabled, url, title)
     suspend fun recordUpdatePopupShown(epochMs: Long) = prefs.recordUpdatePopupShown(epochMs)
+    suspend fun setBiometricEnrollment(uid: String, name: String, photoUrl: String?, encryptedPin: String) =
+        prefs.setBiometricEnrollment(uid, name, photoUrl, encryptedPin)
+    suspend fun removeBiometricEnrollment(uid: String) =
+        prefs.removeBiometricEnrollment(uid)
 
     fun parseSavedAccounts(json: String?): List<SavedAccountEntry> {
         if (json.isNullOrBlank()) return emptyList()

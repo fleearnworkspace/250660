@@ -57,11 +57,20 @@ import com.example.data.remote.ReferralOverviewResponse
 import com.example.data.remote.UserPostedJobsResponse
 import com.example.domain.logic.FleearnDomainEngine
 import com.example.domain.model.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import com.example.core.security.BiometricAuthManager
 import com.example.ui.components.DashedEmptyStateCard
 import com.example.ui.components.FleearnBackHeader
+import com.example.ui.components.FleearnCustomPinKeyboard
 import java.util.Locale
 import com.example.ui.components.FleearnDarkInputField
 import com.example.ui.components.FleearnLuxuryCard
+import com.example.ui.components.FleearnPinInputField
 import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.components.FleearnTrackedLabel
 import com.example.ui.theme.FleearnMagenta
@@ -79,7 +88,12 @@ fun SubScreenScaffold(
     content: @Composable ColumnScope.() -> Unit
 ) {
     BackHandler(onBack = onBack)
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .imePadding()
+    ) {
         FleearnBackHeader(
             title = title,
             subtitle = subtitle,
@@ -98,14 +112,21 @@ fun SubScreenScaffold(
 fun SendMoneyScreen(
     profile: UserProfile?,
     isLoading: Boolean,
+    isBiometricEnabled: Boolean = false,
+    onRequestBiometricPin: () -> String? = { null },
+    onShowError: (String) -> Unit = {},
     onBack: () -> Unit,
     onSubmitSendMoney: (receiverUid: String, amount: Double, pin: String) -> Unit
 ) {
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val currency = LocalAppCurrency.current
     val fee = FleearnDomainEngine.SEND_MONEY_FEE_BDT
     var uid by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
+    var isPinKeypadActive by remember { mutableStateOf(false) }
 
     val amountVal = amountText.toDoubleOrNull() ?: 0.0
     val totalDebit = amountVal + fee
@@ -114,72 +135,143 @@ fun SendMoneyScreen(
         pin.length == 6 &&
         amountVal > 0.0 &&
         (profile?.balanceBdt ?: 0.0) >= totalDebit
+    val canUseBiometric = isBiometricEnabled && BiometricAuthManager.isAvailable(context)
 
-    SubScreenScaffold(
-        title = "Send money",
-        subtitle = "Balance ${formatMoney(profile?.balanceBdt ?: 0.0, currency)} · fee ${formatMoney(fee, currency)}",
-        onBack = onBack
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 118.dp)
-        ) {
-            FleearnLuxuryCard(
-                cornerRadius = 24.dp,
-                contentPadding = PaddingValues(18.dp),
-                containerColor = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                FleearnDarkInputField(
-                    value = uid,
-                    onValueChange = { if (it.length <= 10) uid = it.filter(Char::isDigit) },
-                    placeholder = "Recipient UID",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        letterSpacing = 1.sp
-                    ),
-                    testTag = "send_money_uid_input"
-                )
-                Spacer(Modifier.height(14.dp))
-                FleearnDarkInputField(
-                    value = amountText,
-                    onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' } },
-                    placeholder = "Amount in ${currency.code}",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    testTag = "send_money_amount_input"
-                )
-                Spacer(Modifier.height(14.dp))
-                FleearnDarkInputField(
-                    value = pin,
-                    onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
-                    placeholder = "6-digit PIN",
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    textAlign = TextAlign.Center,
-                    textStyle = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        letterSpacing = 3.sp
-                    ),
-                    testTag = "send_money_pin_input"
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = "Total debit: ${formatMoney(totalDebit, currency)} (includes the ${formatMoney(fee, currency)} transfer fee).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(16.dp))
-                FleearnPrimaryButton(
-                    text = if (isLoading) "Sending..." else "Send now",
-                    enabled = canSubmit,
-                    onClick = { onSubmitSendMoney(uid, amountVal, pin) },
-                    modifier = Modifier.fillMaxWidth(),
-                    testTag = "send_money_submit_btn"
-                )
+    BackHandler(enabled = isPinKeypadActive) {
+        isPinKeypadActive = false
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        SubScreenScaffold(
+            title = "Send money",
+            subtitle = "Balance ${formatMoney(profile?.balanceBdt ?: 0.0, currency)} · fee ${formatMoney(fee, currency)}",
+            onBack = {
+                if (isPinKeypadActive) isPinKeypadActive = false else onBack()
             }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = if (isPinKeypadActive) 290.dp else 118.dp)
+            ) {
+                FleearnLuxuryCard(
+                    cornerRadius = 24.dp,
+                    contentPadding = PaddingValues(18.dp),
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FleearnDarkInputField(
+                        value = uid,
+                        onValueChange = { if (it.length <= 10) uid = it.filter(Char::isDigit) },
+                        placeholder = "Recipient UID",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            letterSpacing = 1.sp
+                        ),
+                        modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                        testTag = "send_money_uid_input"
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    FleearnDarkInputField(
+                        value = amountText,
+                        onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' } },
+                        placeholder = "Amount in ${currency.code}",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                        testTag = "send_money_amount_input"
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    FleearnPinInputField(
+                        value = pin,
+                        placeholder = "6-digit PIN",
+                        isActive = isPinKeypadActive,
+                        onActivate = { isPinKeypadActive = true },
+                        testTag = "send_money_pin_input"
+                    )
+                    if (canUseBiometric) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            enabled = !isLoading,
+                            onClick = {
+                                isPinKeypadActive = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                BiometricAuthManager.authenticate(
+                                    context = context,
+                                    title = "Biometric PIN Bypass",
+                                    subtitle = "Send Money নিশ্চিত করতে ফিঙ্গারপ্রিন্ট দিন",
+                                    onSuccess = {
+                                        val unlocked = onRequestBiometricPin()
+                                        if (unlocked != null) {
+                                            pin = unlocked
+                                            if (uid.length == 10 && amountVal > 0.0 && (profile?.balanceBdt ?: 0.0) >= totalDebit) {
+                                                onSubmitSendMoney(uid, amountVal, unlocked)
+                                            }
+                                        }
+                                    },
+                                    onError = onShowError
+                                )
+                            },
+                            border = BorderStroke(1.dp, FleearnMagenta.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("send_money_biometric_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Fingerprint,
+                                contentDescription = "Use Fingerprint instead of PIN",
+                                tint = FleearnMagentaBright,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Use Fingerprint instead of PIN",
+                                color = FleearnMagentaBright,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "Total debit: ${formatMoney(totalDebit, currency)} (includes the ${formatMoney(fee, currency)} transfer fee).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    FleearnPrimaryButton(
+                        text = if (isLoading) "Sending..." else "Send now",
+                        enabled = canSubmit,
+                        onClick = {
+                            isPinKeypadActive = false
+                            onSubmitSendMoney(uid, amountVal, pin)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "send_money_submit_btn"
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isPinKeypadActive,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            FleearnCustomPinKeyboard(
+                onDigit = { digit -> if (pin.length < 6) pin += digit },
+                onDelete = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
+                onNext = {
+                    isPinKeypadActive = false
+                    if (canSubmit) {
+                        onSubmitSendMoney(uid, amountVal, pin)
+                    }
+                }
+            )
         }
     }
 }
@@ -189,9 +281,15 @@ fun WithdrawScreen(
     profile: UserProfile?,
     isLoading: Boolean,
     withdrawBanks: WithdrawBankSettings = WithdrawBankSettings(),
+    isBiometricEnabled: Boolean = false,
+    onRequestBiometricPin: () -> String? = { null },
+    onShowError: (String) -> Unit = {},
     onBack: () -> Unit,
     onSubmitWithdraw: (method: String, wallet: String, amount: Double, pin: String, bankDetails: BankDetailsPayload?) -> Unit
 ) {
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val currency = LocalAppCurrency.current
     val ext = LocalFleearnColors.current
     var method by remember { mutableStateOf("bKash") }
@@ -202,6 +300,7 @@ fun WithdrawScreen(
     var swiftCode by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
+    var isPinKeypadActive by remember { mutableStateOf(false) }
     var showManualNoticeDialog by remember { mutableStateOf(false) }
 
     val amount = amountText.toDoubleOrNull() ?: 0.0
@@ -209,6 +308,7 @@ fun WithdrawScreen(
     val totalDeducted = amount + charge
     val plan = profile?.activePlan ?: PlanTier.NONE
     val canWork = FleearnDomainEngine.canPerformWork(profile)
+    val canUseBiometric = isBiometricEnabled && BiometricAuthManager.isAvailable(context)
     val isMethodEnabled = when (method) {
         "bKash" -> withdrawBanks.bkashEnabled
         "Nagad" -> withdrawBanks.nagadEnabled
@@ -236,208 +336,289 @@ fun WithdrawScreen(
         else -> false
     }
 
-    SubScreenScaffold(
-        title = "Withdraw",
-        subtitle = "Balance ${formatMoney(profile?.balanceBdt ?: 0.0, currency)}",
-        onBack = onBack
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 118.dp)
+    val canSubmitWithdraw = !isLoading && canWork && isMethodEnabled && isDestinationValid && pin.length == 6 && amount > 0 && validationErr == null
+
+    BackHandler(enabled = isPinKeypadActive) {
+        isPinKeypadActive = false
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        SubScreenScaffold(
+            title = "Withdraw",
+            subtitle = "Balance ${formatMoney(profile?.balanceBdt ?: 0.0, currency)}",
+            onBack = {
+                if (isPinKeypadActive) isPinKeypadActive = false else onBack()
+            }
         ) {
-            if (!canWork) {
-                PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
-                Spacer(Modifier.height(12.dp))
-            }
-
-            FleearnLuxuryCard(
-                cornerRadius = 22.dp,
-                containerColor = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = if (isPinKeypadActive) 290.dp else 118.dp)
             ) {
-                Text("Plan: ${plan.displayName}", fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
-                Spacer(Modifier.height(4.dp))
-                Text("Range: ${plan.minWithdrawBdt.toInt()} - ${plan.maxWithdrawBdt.toInt()} ${currency.code}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    "Monthly limit: ${plan.monthlyWithdrawLimit?.let { "${profile?.monthlyWithdrawalsUsed ?: 0}/$it used" } ?: "Unlimited"}",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+                if (!canWork) {
+                    PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
+                    Spacer(Modifier.height(12.dp))
+                }
 
-            Spacer(Modifier.height(14.dp))
+                FleearnLuxuryCard(
+                    cornerRadius = 22.dp,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Plan: ${plan.displayName}", fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Range: ${plan.minWithdrawBdt.toInt()} - ${plan.maxWithdrawBdt.toInt()} ${currency.code}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "Monthly limit: ${plan.monthlyWithdrawLimit?.let { "${profile?.monthlyWithdrawalsUsed ?: 0}/$it used" } ?: "Unlimited"}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
-            FleearnLuxuryCard(
-                cornerRadius = 24.dp,
-                contentPadding = PaddingValues(18.dp),
-                containerColor = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                FleearnTrackedLabel("WALLET / BANK METHOD")
-                val methods = listOf("bKash", "Nagad", "Redotpay", "Swift")
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    methods.chunked(2).forEach { rowMethods ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            rowMethods.forEach { m ->
-                                val selected = method == m
-                                val enabledForBank = when (m) {
-                                    "bKash" -> withdrawBanks.bkashEnabled
-                                    "Nagad" -> withdrawBanks.nagadEnabled
-                                    "Redotpay" -> withdrawBanks.redotpayEnabled
-                                    else -> withdrawBanks.swiftEnabled
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = if (selected) ext.softAccentBg else if (ext.isDark) Color(0xFF191115) else MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 0.dp,
-                                    border = BorderStroke(1.dp, if (selected) FleearnMagenta else ext.glassBorder),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .clickable {
-                                            method = m
-                                            wallet = ""
-                                        }
-                                        .testTag("withdraw_method_$m")
-                                ) {
-                                    Box(
+                Spacer(Modifier.height(14.dp))
+
+                FleearnLuxuryCard(
+                    cornerRadius = 24.dp,
+                    contentPadding = PaddingValues(18.dp),
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FleearnTrackedLabel("WALLET / BANK METHOD")
+                    val methods = listOf("bKash", "Nagad", "Redotpay", "Swift")
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        methods.chunked(2).forEach { rowMethods ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                rowMethods.forEach { m ->
+                                    val selected = method == m
+                                    val enabledForBank = when (m) {
+                                        "bKash" -> withdrawBanks.bkashEnabled
+                                        "Nagad" -> withdrawBanks.nagadEnabled
+                                        "Redotpay" -> withdrawBanks.redotpayEnabled
+                                        else -> withdrawBanks.swiftEnabled
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (selected) ext.softAccentBg else if (ext.isDark) Color(0xFF191115) else MaterialTheme.colorScheme.surface,
+                                        tonalElevation = 0.dp,
+                                        border = BorderStroke(1.dp, if (selected) FleearnMagenta else ext.glassBorder),
                                         modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .padding(vertical = 12.dp, horizontal = 8.dp),
-                                        contentAlignment = Alignment.Center
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable {
+                                                method = m
+                                                wallet = ""
+                                            }
+                                            .testTag("withdraw_method_$m")
                                     ) {
-                                        Text(
-                                            text = if (enabledForBank) m else "$m (বন্ধ)",
-                                            color = if (!enabledForBank) MaterialTheme.colorScheme.error
-                                            else if (selected) FleearnMagentaBright
-                                            else MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .padding(vertical = 12.dp, horizontal = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (enabledForBank) m else "$m (বন্ধ)",
+                                                color = if (!enabledForBank) MaterialTheme.colorScheme.error
+                                                else if (selected) FleearnMagentaBright
+                                                else MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                if (!isMethodEnabled) {
-                    Spacer(Modifier.height(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "এই ব্যাংক উইথড্র বন্ধ রয়েছে",
-                            color = MaterialTheme.colorScheme.error,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                when (method) {
-                    "bKash", "Nagad" -> {
-                        FleearnTrackedLabel("$method WALLET NUMBER")
-                        FleearnDarkInputField(
-                            value = wallet,
-                            onValueChange = { wallet = it.filter(Char::isDigit) },
-                            placeholder = "01XXXXXXXXX",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            testTag = "withdraw_wallet_input"
-                        )
-                    }
-                    "Redotpay" -> {
-                        FleearnTrackedLabel("REDOTPAY UID / EMAIL")
-                        FleearnDarkInputField(
-                            value = wallet,
-                            onValueChange = { wallet = it },
-                            placeholder = "Enter Redotpay UID or Email",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                            testTag = "withdraw_wallet_input"
-                        )
-                    }
-                    "Swift" -> {
-                        FleearnTrackedLabel("SWIFT BANK DETAILS")
-                        FleearnDarkInputField(
-                            value = bankName,
-                            onValueChange = { bankName = it },
-                            placeholder = "Bank Name",
-                            testTag = "withdraw_swift_bank_input"
-                        )
+                    if (!isMethodEnabled) {
                         Spacer(Modifier.height(10.dp))
-                        FleearnDarkInputField(
-                            value = accountHolderName,
-                            onValueChange = { accountHolderName = it },
-                            placeholder = "Account Holder Name",
-                            testTag = "withdraw_swift_holder_input"
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        FleearnDarkInputField(
-                            value = accountNumber,
-                            onValueChange = { accountNumber = it },
-                            placeholder = "Account Number / IBAN",
-                            testTag = "withdraw_swift_account_input"
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        FleearnDarkInputField(
-                            value = swiftCode,
-                            onValueChange = { swiftCode = it.uppercase() },
-                            placeholder = "SWIFT / BIC Code",
-                            testTag = "withdraw_swift_code_input"
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "এই ব্যাংক উইথড্র বন্ধ রয়েছে",
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
-                }
 
-                Spacer(Modifier.height(14.dp))
-                FleearnTrackedLabel("WITHDRAW AMOUNT (${currency.code})")
-                FleearnDarkInputField(
-                    value = amountText,
-                    onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' } },
-                    placeholder = "Enter amount",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    testTag = "withdraw_amount_input"
-                )
-
-                Spacer(Modifier.height(14.dp))
-                FleearnTrackedLabel("6-DIGIT PIN")
-                FleearnDarkInputField(
-                    value = pin,
-                    onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
-                    placeholder = "6-digit PIN",
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    textAlign = TextAlign.Center,
-                    textStyle = MaterialTheme.typography.titleMedium.copy(letterSpacing = 3.sp),
-                    testTag = "withdraw_pin_input"
-                )
-
-                if (amount > 0) {
                     Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "Withdraw charge: ${formatMoney(charge, currency)} · Total deduction: ${formatMoney(totalDeducted, currency)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    when (method) {
+                        "bKash", "Nagad" -> {
+                            FleearnTrackedLabel("$method WALLET NUMBER")
+                            FleearnDarkInputField(
+                                value = wallet,
+                                onValueChange = { wallet = it.filter(Char::isDigit) },
+                                placeholder = "01XXXXXXXXX",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                                testTag = "withdraw_wallet_input"
+                            )
+                        }
+                        "Redotpay" -> {
+                            FleearnTrackedLabel("REDOTPAY UID / EMAIL")
+                            FleearnDarkInputField(
+                                value = wallet,
+                                onValueChange = { wallet = it },
+                                placeholder = "Enter Redotpay UID or Email",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                                testTag = "withdraw_wallet_input"
+                            )
+                        }
+                        "Swift" -> {
+                            FleearnTrackedLabel("SWIFT BANK DETAILS")
+                            FleearnDarkInputField(
+                                value = bankName,
+                                onValueChange = { bankName = it },
+                                placeholder = "Bank Name",
+                                modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                                testTag = "withdraw_swift_bank_input"
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            FleearnDarkInputField(
+                                value = accountHolderName,
+                                onValueChange = { accountHolderName = it },
+                                placeholder = "Account Holder Name",
+                                modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                                testTag = "withdraw_swift_holder_input"
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            FleearnDarkInputField(
+                                value = accountNumber,
+                                onValueChange = { accountNumber = it },
+                                placeholder = "Account Number / IBAN",
+                                modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                                testTag = "withdraw_swift_account_input"
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            FleearnDarkInputField(
+                                value = swiftCode,
+                                onValueChange = { swiftCode = it.uppercase() },
+                                placeholder = "SWIFT / BIC Code",
+                                modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                                testTag = "withdraw_swift_code_input"
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    FleearnTrackedLabel("WITHDRAW AMOUNT (${currency.code})")
+                    FleearnDarkInputField(
+                        value = amountText,
+                        onValueChange = { amountText = it.filter { c -> c.isDigit() || c == '.' } },
+                        placeholder = "Enter amount",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                        testTag = "withdraw_amount_input"
+                    )
+
+                    Spacer(Modifier.height(14.dp))
+                    FleearnTrackedLabel("6-DIGIT PIN")
+                    FleearnPinInputField(
+                        value = pin,
+                        placeholder = "6-digit PIN",
+                        isActive = isPinKeypadActive,
+                        onActivate = { isPinKeypadActive = true },
+                        testTag = "withdraw_pin_input"
+                    )
+
+                    if (canUseBiometric) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            enabled = !isLoading,
+                            onClick = {
+                                isPinKeypadActive = false
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                BiometricAuthManager.authenticate(
+                                    context = context,
+                                    title = "Biometric PIN Bypass",
+                                    subtitle = "উইথড্র রিকোয়েস্ট কনফার্ম করতে ফিঙ্গারপ্রিন্ট দিন",
+                                    onSuccess = {
+                                        val unlocked = onRequestBiometricPin()
+                                        if (unlocked != null) {
+                                            pin = unlocked
+                                            if (canWork && isMethodEnabled && isDestinationValid && amount > 0 && validationErr == null) {
+                                                showManualNoticeDialog = true
+                                            }
+                                        }
+                                    },
+                                    onError = onShowError
+                                )
+                            },
+                            border = BorderStroke(1.dp, FleearnMagenta.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("withdraw_biometric_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Fingerprint,
+                                contentDescription = "Use Fingerprint instead of PIN",
+                                tint = FleearnMagentaBright,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Use Fingerprint instead of PIN",
+                                color = FleearnMagentaBright,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (amount > 0) {
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = "Withdraw charge: ${formatMoney(charge, currency)} · Total deduction: ${formatMoney(totalDeducted, currency)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    validationErr?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    FleearnPrimaryButton(
+                        text = if (isLoading) "Submitting..." else "Confirm withdraw",
+                        enabled = canSubmitWithdraw,
+                        onClick = {
+                            isPinKeypadActive = false
+                            showManualNoticeDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "withdraw_confirm_btn"
                     )
                 }
-                validationErr?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-
-                Spacer(Modifier.height(16.dp))
-                FleearnPrimaryButton(
-                    text = if (isLoading) "Submitting..." else "Confirm withdraw",
-                    enabled = !isLoading && canWork && isMethodEnabled && isDestinationValid && pin.length == 6 && amount > 0 && validationErr == null,
-                    onClick = { showManualNoticeDialog = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    testTag = "withdraw_confirm_btn"
-                )
             }
+        }
+
+        AnimatedVisibility(
+            visible = isPinKeypadActive,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            FleearnCustomPinKeyboard(
+                onDigit = { digit -> if (pin.length < 6) pin += digit },
+                onDelete = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
+                onNext = {
+                    isPinKeypadActive = false
+                    if (canSubmitWithdraw) {
+                        showManualNoticeDialog = true
+                    }
+                }
+            )
         }
     }
 
@@ -964,7 +1145,7 @@ fun TeamScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Create a New Team ($feeAmount FSD Fee)", fontWeight = FontWeight.Bold)
+                                Text("Create a New Team ($feeAmount BDT Fee)", fontWeight = FontWeight.Bold)
                                 Text(
                                     "Teams appear on Sign-Up & Discover with contact info.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -1022,7 +1203,7 @@ fun TeamScreen(
                             )
                             Spacer(Modifier.height(12.dp))
                             FleearnPrimaryButton(
-                                text = "Pay $feeAmount FSD & Create Team",
+                                text = "Pay $feeAmount BDT & Create Team",
                                 enabled = !isLoading && teamNameInput.isNotBlank() && (profile?.activePlan?.canCreateTeam == true) && (profile.balanceBdt >= FleearnDomainEngine.TEAM_CREATE_FEE_BDT),
                                 onClick = {
                                     onCreateTeam(

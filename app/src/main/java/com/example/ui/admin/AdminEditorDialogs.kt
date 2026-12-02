@@ -22,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -31,7 +32,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,6 +42,8 @@ import com.example.data.remote.*
 import com.example.domain.logic.AdminFunction
 import com.example.domain.logic.FleearnDomainEngine
 import com.example.domain.model.*
+import com.example.ui.components.FleearnPinCapableDialog
+import com.example.ui.components.FleearnPinInputField
 import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.theme.FleearnMagentaBright
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -134,7 +136,8 @@ fun GoogleAuthenticatorSetupDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -272,103 +275,17 @@ fun UserFullEditDialog(
     var badge by remember { mutableStateOf(user.hasBlueVerifyBadge) }
     var selectedStatus by remember { mutableStateOf(user.accountStatus) }
     var newPin by remember { mutableStateOf("") }
+    var isPinKeypadActive by remember { mutableStateOf(false) }
     var reason by remember { mutableStateOf("Admin full profile update") }
 
-    AlertDialog(
+    FleearnPinCapableDialog(
         onDismissRequest = onDismiss,
+        pinKeyboardVisible = canManagePin && isPinKeypadActive,
+        onDismissPinKeyboard = { isPinKeypadActive = false },
+        onPinDigit = { digit -> if (newPin.length < 6) newPin += digit },
+        onPinDelete = { if (newPin.isNotEmpty()) newPin = newPin.dropLast(1) },
+        onPinNext = { isPinKeypadActive = false },
         title = { Text("Edit User (${user.uid})", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (canManagePin) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, LocalFleearnColors.current.glassBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(
-                                text = "Current PIN: ${user.adminVisiblePin ?: "---"}",
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                color = FleearnMagentaBright
-                            )
-                            Text(
-                                text = "Visible only to Admin & Super Admin",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = newPin,
-                        onValueChange = { if (it.length <= 6) newPin = it.filter(Char::isDigit) },
-                        label = { Text("Set New 6-Digit PIN (Optional)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("admin_user_new_pin_input")
-                    )
-                }
-
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = mobile, onValueChange = { mobile = it.filter(Char::isDigit) }, label = { Text("Mobile") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = country, onValueChange = { country = it }, label = { Text("Country") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (user.planExpired) "Membership Plan (Expired)" else "Membership Plan (${user.planDaysRemaining}d)",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (onRenewPlan != null && selectedPlan != PlanTier.NONE) {
-                        TextButton(onClick = { onRenewPlan(selectedPlan.name) }) {
-                            Text("Renew +30d", color = FleearnMagentaBright, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlanTier.entries.forEach { tier ->
-                        FilterChip(
-                            selected = selectedPlan == tier,
-                            onClick = { selectedPlan = tier },
-                            label = { Text(tier.displayName) }
-                        )
-                    }
-                }
-
-                Text("Account Status", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AccountStatus.entries.forEach { st ->
-                        FilterChip(
-                            selected = selectedStatus == st,
-                            onClick = { selectedStatus = st },
-                            label = { Text(st.name) }
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Blue Verify Badge")
-                    Switch(checked = badge, onCheckedChange = { badge = it })
-                }
-
-                OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Audit Reason") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            }
-        },
         confirmButton = {
             FleearnPrimaryButton(
                 text = "Save User",
@@ -395,7 +312,129 @@ fun UserFullEditDialog(
             )
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+    ) {
+        if (canManagePin) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, LocalFleearnColors.current.glassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "Current PIN: ${user.adminVisiblePin ?: "---"}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = FleearnMagentaBright
+                    )
+                    Text(
+                        text = "Visible only to Admin & Super Admin",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            FleearnPinInputField(
+                value = newPin,
+                placeholder = "6-digit PIN (Optional)",
+                label = "Set New 6-Digit PIN (Optional)",
+                isActive = isPinKeypadActive,
+                onActivate = { isPinKeypadActive = true },
+                outlinedStyle = true,
+                testTag = "admin_user_new_pin_input"
+            )
+        }
+
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Full Name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+        )
+        OutlinedTextField(
+            value = mobile,
+            onValueChange = { mobile = it.filter(Char::isDigit) },
+            label = { Text("Mobile") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+        )
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("Email") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+        )
+        OutlinedTextField(
+            value = address,
+            onValueChange = { address = it },
+            label = { Text("Address") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+        )
+        OutlinedTextField(
+            value = country,
+            onValueChange = { country = it },
+            label = { Text("Country") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (user.planExpired) "Membership Plan (Expired)" else "Membership Plan (${user.planDaysRemaining}d)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
+            if (onRenewPlan != null && selectedPlan != PlanTier.NONE) {
+                TextButton(onClick = { onRenewPlan(selectedPlan.name) }) {
+                    Text("Renew +30d", color = FleearnMagentaBright, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PlanTier.entries.forEach { tier ->
+                FilterChip(
+                    selected = selectedPlan == tier,
+                    onClick = { selectedPlan = tier },
+                    label = { Text(tier.displayName) }
+                )
+            }
+        }
+
+        Text("Account Status", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AccountStatus.entries.forEach { st ->
+                FilterChip(
+                    selected = selectedStatus == st,
+                    onClick = { selectedStatus = st },
+                    label = { Text(st.name) }
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Blue Verify Badge")
+            Switch(checked = badge, onCheckedChange = { badge = it })
+        }
+
+        OutlinedTextField(
+            value = reason,
+            onValueChange = { reason = it },
+            label = { Text("Audit Reason") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+        )
+    }
 }
 
 private val MODERATOR_PERMISSION_GROUPS: List<Pair<String, List<Pair<AdminFunction, String>>>> = listOf(
@@ -452,6 +491,7 @@ fun ModeratorEditorDialog(
     var mobile by remember { mutableStateOf(existingStaff?.mobile.orEmpty()) }
     var email by remember { mutableStateOf(existingStaff?.email.orEmpty()) }
     var pin by remember { mutableStateOf("") }
+    var isPinKeypadActive by remember { mutableStateOf(false) }
     var requireTotp by remember { mutableStateOf(existingStaff?.mfaEnabled ?: false) }
     val selected = remember {
         mutableStateListOf<AdminFunction>().apply {
@@ -464,83 +504,18 @@ fun ModeratorEditorDialog(
         }
     }
 
-    AlertDialog(
+    FleearnPinCapableDialog(
         onDismissRequest = onDismiss,
+        pinKeyboardVisible = isPinKeypadActive,
+        onDismissPinKeyboard = { isPinKeypadActive = false },
+        onPinDigit = { digit -> if (pin.length < 6) pin += digit },
+        onPinDelete = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
+        onPinNext = { isPinKeypadActive = false },
         title = {
             Text(
                 if (isCreate) "Create Moderator Account" else "Permissions: ${existingStaff?.name} (${existingStaff?.uid})",
                 fontWeight = FontWeight.Bold
             )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (isCreate) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Moderator Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = mobile, onValueChange = { mobile = it.filter(Char::isDigit) }, label = { Text("Mobile") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
-                        label = { Text("6-Digit Login PIN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
-                        label = { Text("Reset 6-Digit PIN (Optional)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Require Google Authenticator 2FA", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Switch(checked = requireTotp, onCheckedChange = { requireTotp = it })
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        selected.clear()
-                        selected.addAll(MODERATOR_PERMISSION_GROUPS.flatMap { g -> g.second.map { it.first } })
-                    }) { Text("Select All", fontSize = 12.sp) }
-                    OutlinedButton(onClick = { selected.clear() }) { Text("Clear", fontSize = 12.sp) }
-                }
-
-                    MODERATOR_PERMISSION_GROUPS.forEach { (groupTitle, items) ->
-                    Text(groupTitle, style = MaterialTheme.typography.labelLarge, color = FleearnMagentaBright, fontWeight = FontWeight.Bold)
-                    items.forEach { (fn, label) ->
-                        val checked = fn in selected
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    if (checked) selected.remove(fn) else selected.add(fn)
-                                }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(checked = checked, onCheckedChange = {
-                                if (it) { if (fn !in selected) selected.add(fn) } else selected.remove(fn)
-                            })
-                            Text(label, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
         },
         confirmButton = {
             val valid = if (isCreate) {
@@ -562,7 +537,89 @@ fun ModeratorEditorDialog(
             )
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+    ) {
+        if (isCreate) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Moderator Name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+            )
+            OutlinedTextField(
+                value = mobile,
+                onValueChange = { mobile = it.filter(Char::isDigit) },
+                label = { Text("Mobile") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+            )
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text("Email") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+            )
+            FleearnPinInputField(
+                value = pin,
+                placeholder = "Enter 6-digit login PIN",
+                label = "6-Digit Login PIN",
+                isActive = isPinKeypadActive,
+                onActivate = { isPinKeypadActive = true },
+                outlinedStyle = true,
+                testTag = "moderator_pin_input"
+            )
+        } else {
+            FleearnPinInputField(
+                value = pin,
+                placeholder = "6-digit PIN (Optional)",
+                label = "Reset 6-Digit PIN (Optional)",
+                isActive = isPinKeypadActive,
+                onActivate = { isPinKeypadActive = true },
+                outlinedStyle = true,
+                testTag = "moderator_pin_input"
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Require Google Authenticator 2FA", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            Switch(checked = requireTotp, onCheckedChange = { requireTotp = it })
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                selected.clear()
+                selected.addAll(MODERATOR_PERMISSION_GROUPS.flatMap { g -> g.second.map { it.first } })
+            }) { Text("Select All", fontSize = 12.sp) }
+            OutlinedButton(onClick = { selected.clear() }) { Text("Clear", fontSize = 12.sp) }
+        }
+
+        MODERATOR_PERMISSION_GROUPS.forEach { (groupTitle, items) ->
+            Text(groupTitle, style = MaterialTheme.typography.labelLarge, color = FleearnMagentaBright, fontWeight = FontWeight.Bold)
+            items.forEach { (fn, label) ->
+                val checked = fn in selected
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (checked) selected.remove(fn) else selected.add(fn)
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = checked, onCheckedChange = {
+                        if (it) { if (fn !in selected) selected.add(fn) } else selected.remove(fn)
+                    })
+                    Text(label, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -583,7 +640,7 @@ fun JobEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Create Micro Job" else "Edit Micro Job") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Job Title") }, singleLine = true)
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Instructions") })
                 OutlinedTextField(value = categoryName, onValueChange = { categoryName = it }, label = { Text("Category") }, singleLine = true)
@@ -639,7 +696,7 @@ fun BannerEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Add Home Banner" else "Edit Home Banner") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Banner Title") }, singleLine = true)
                 OutlinedTextField(value = imageUrl, onValueChange = { imageUrl = it }, label = { Text("Image URL") }, singleLine = true)
                 OutlinedTextField(value = targetUrl, onValueChange = { targetUrl = it }, label = { Text("Target URL (Optional)") }, singleLine = true)
@@ -669,7 +726,7 @@ fun AdEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Add Sponsored Ad" else "Edit Sponsored Ad") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Ad Title") }, singleLine = true)
                 OutlinedTextField(value = mediaUrl, onValueChange = { mediaUrl = it }, label = { Text("Media URL") }, singleLine = true)
                 OutlinedTextField(value = targetUrl, onValueChange = { targetUrl = it }, label = { Text("Target URL (Optional)") }, singleLine = true)
@@ -719,7 +776,7 @@ fun ProductEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Add Resell Product" else "Edit Product") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Product Code") }, singleLine = true)
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Description") })
@@ -777,7 +834,7 @@ fun NoticeEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Publish Notice" else "Edit Notice") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Notice Title") }, singleLine = true)
                 OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Notice Message") })
                 OutlinedTextField(value = attachmentUrl, onValueChange = { attachmentUrl = it }, label = { Text("Link / Attachment URL (Optional)") }, singleLine = true)
@@ -809,7 +866,7 @@ fun DriveOfferEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Add Drive Offer" else "Edit Drive Offer") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = operator, onValueChange = { operator = it }, label = { Text("Operator") }, singleLine = true)
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Offer Title") }, singleLine = true)
                 OutlinedTextField(value = dataGb, onValueChange = { dataGb = it }, label = { Text("Data Pack") }, singleLine = true)
@@ -842,7 +899,7 @@ fun TopUpPackageEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Add Game TopUp" else "Edit Game TopUp") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = game, onValueChange = { game = it }, label = { Text("Game Name") }, singleLine = true)
                 OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Package Label") }, singleLine = true)
                 OutlinedTextField(value = price, onValueChange = { price = it }, label = { Text("Price (BDT)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
@@ -903,7 +960,7 @@ fun SmmPlatformEditorDialog(
         title = { Text(if (initial == null) "Create SMM (ক্রিয়েট এসএমএম)" else "Edit SMM", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(
@@ -1103,7 +1160,7 @@ fun SmmSubmissionsDialog(
         },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 copiedLabel?.let { msg ->
@@ -1230,7 +1287,7 @@ fun PromoCodeEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Create Promo Code" else "Edit Promo Code", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = code,
                     onValueChange = { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' } },
@@ -1283,7 +1340,7 @@ fun CategoryEditorDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add Marketplace Category", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = targetType == "JOB", onClick = { targetType = "JOB" }, label = { Text("Micro Job Category") })
                     FilterChip(selected = targetType == "PRODUCT", onClick = { targetType = "PRODUCT" }, label = { Text("Reselling Product Category") })
@@ -1344,7 +1401,7 @@ fun DiscoverGroupEditorDialog(
         title = { Text(if (initial == null) "Create Discover Group" else "Edit Group (#${initial.code5})", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(
@@ -1446,7 +1503,7 @@ fun FeedPostEditorDialog(
         title = { Text(if (initial == null) "Publish Feed Post" else "Edit Feed Post", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(
@@ -1554,7 +1611,7 @@ fun AudioTrackEditorDialog(
         title = { Text(if (initial == null) "Upload Audio Track" else "Edit Audio Track", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(

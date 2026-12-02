@@ -99,12 +99,12 @@ fun QuizJobScreen(
         currentQuestion != null
 
     var remainingSec by remember(quizState.answeredCount, quizState.dateKey, isActiveQuestion) {
-        mutableIntStateOf(10)
+        mutableIntStateOf(20)
     }
 
     LaunchedEffect(quizState.answeredCount, quizState.dateKey, isActiveQuestion) {
         if (!isActiveQuestion) return@LaunchedEffect
-        remainingSec = 10
+        remainingSec = 20
         while (remainingSec > 0) {
             delay(1000L)
             remainingSec -= 1
@@ -114,7 +114,7 @@ fun QuizJobScreen(
 
     SubScreenScaffold(
         title = strings.quizJobTitle,
-        subtitle = "5 questions · 10s/question · Cooldown ${cooldownHours}h (${activePlan.displayName})",
+        subtitle = "5 questions · 20s/question · Cooldown ${cooldownHours}h (${activePlan.displayName})",
         onBack = onBack
     ) {
         Column(
@@ -179,7 +179,7 @@ fun QuizJobScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "প্রতিটি প্রশ্নের জন্য ১০ সেকেন্ড সময়। ৫/৫ সঠিক হলে ৫০ পয়সা। কুলডাউন: বেসিক ২৪ ঘণ্টা, স্ট্যান্ডার্ড ১২ ঘণ্টা, প্রিমিয়াম ৮ ঘণ্টা।",
+                            text = "প্রতিটি প্রশ্নের জন্য ২০ সেকেন্ড সময়। ৫/৫ সঠিক হলে ৫০ পয়সা। কুলডাউন: বেসিক ২৪ ঘণ্টা, স্ট্যান্ডার্ড ১২ ঘণ্টা, প্রিমিয়াম ৮ ঘণ্টা।",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -249,7 +249,7 @@ fun QuizJobScreen(
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = if (remainingCooldownMs > 0L) {
-                                    "ভুল উত্তর বা ১০ সেকেন্ড সময় শেষ হওয়ায় কুইজ লক হয়েছে। পরের সেশন খুলতে বাকি: ${remHours}ঘ ${remMinutes}মি (${cooldownHours}h cooldown)।"
+                                    "ভুল উত্তর বা ২০ সেকেন্ড সময় শেষ হওয়ায় কুইজ লক হয়েছে। পরের সেশন খুলতে বাকি: ${remHours}ঘ ${remMinutes}মি (${cooldownHours}h cooldown)।"
                                 } else {
                                     "ভুল উত্তর বা সময় শেষ হওয়ায় এই সেশনের কুইজ লক হয়েছে।"
                                 },
@@ -340,10 +340,10 @@ fun QuizJobScreen(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = if (remainingSec <= 3) MaterialTheme.colorScheme.error.copy(alpha = 0.2f) else ext.softAccentBg,
+                                    color = if (remainingSec <= 5) MaterialTheme.colorScheme.error.copy(alpha = 0.2f) else ext.softAccentBg,
                                     border = BorderStroke(
                                         1.dp,
-                                        if (remainingSec <= 3) MaterialTheme.colorScheme.error else FleearnMagenta
+                                        if (remainingSec <= 5) MaterialTheme.colorScheme.error else FleearnMagenta
                                     )
                                 ) {
                                     Row(
@@ -353,7 +353,7 @@ fun QuizJobScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.Timer,
                                             contentDescription = "Countdown Timer",
-                                            tint = if (remainingSec <= 3) MaterialTheme.colorScheme.error else FleearnMagentaBright,
+                                            tint = if (remainingSec <= 5) MaterialTheme.colorScheme.error else FleearnMagentaBright,
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Spacer(Modifier.width(4.dp))
@@ -361,7 +361,7 @@ fun QuizJobScreen(
                                             text = "${remainingSec}s",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp,
-                                            color = if (remainingSec <= 3) MaterialTheme.colorScheme.error else FleearnMagentaBright,
+                                            color = if (remainingSec <= 5) MaterialTheme.colorScheme.error else FleearnMagentaBright,
                                             modifier = Modifier.testTag("quiz_timer_text")
                                         )
                                     }
@@ -374,8 +374,8 @@ fun QuizJobScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(
-                            progress = { (remainingSec / 10f).coerceIn(0f, 1f) },
-                            color = if (remainingSec <= 3) MaterialTheme.colorScheme.error else FleearnMagentaBright,
+                            progress = { (remainingSec / 20f).coerceIn(0f, 1f) },
+                            color = if (remainingSec <= 5) MaterialTheme.colorScheme.error else FleearnMagentaBright,
                             trackColor = ext.softAccentBg,
                             modifier = Modifier
                                 .fillMaxWidth()

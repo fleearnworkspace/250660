@@ -35,6 +35,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
@@ -42,10 +48,15 @@ import com.example.core.localization.AppLanguage
 import com.example.core.localization.LocalAppCurrency
 import com.example.core.localization.LocalAppLanguage
 import com.example.core.localization.LocalFleearnStrings
+import com.example.core.security.BiometricAuthManager
+import com.example.data.local.BiometricAccountEntry
 import com.example.ui.admin.GoogleAuthenticatorSetupDialog
 import com.example.ui.components.FleearnCompanyFooter
+import com.example.ui.components.FleearnCustomPinKeyboard
 import com.example.ui.components.FleearnDarkInputField
 import com.example.ui.components.FleearnLuxuryCard
+import com.example.ui.components.FleearnPinCapableDialog
+import com.example.ui.components.FleearnPinInputField
 import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.components.FleearnTrackedLabel
 import com.example.ui.components.brandGradientBackground
@@ -557,19 +568,22 @@ fun LoginScreen(
     serverConnection: ServerConnectionState = ServerConnectionState.Checking,
     pendingTotpSetup: PendingTotpLoginState? = null,
     maintenancePopupTitle: String? = null,
+    biometricAccounts: List<BiometricAccountEntry> = emptyList(),
     onRetryServerCheck: () -> Unit = {},
     onBootstrapSuperAdmin: (pin: String, name: String, email: String) -> Unit = { _, _, _ -> },
     onBack: () -> Unit,
     onLoginSubmit: (uid: String, pin: String, mfaCode: String?) -> Unit,
+    onBiometricLogin: (uid: String, mfaCode: String?) -> Unit = { _, _ -> },
+    onShowError: (String) -> Unit = {},
     onVerifyInitialTotp: (String) -> Unit = {},
     onDismissTotpSetup: () -> Unit = {},
     onDismissMaintenancePopup: () -> Unit = {},
     onResetPin: (uid: String, contactVerification: String, mfaCode: String?, newPin: String) -> Unit,
     onGoToSignUp: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
     val strings = LocalFleearnStrings.current
     val ext = LocalFleearnColors.current
+    val context = LocalContext.current
 
     var uid by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
@@ -577,6 +591,20 @@ fun LoginScreen(
     var showMfaField by remember { mutableStateOf(false) }
     var showForgotDialog by remember { mutableStateOf(false) }
     var showClaimSuperAdminDialog by remember { mutableStateOf(false) }
+    var isPinKeypadActive by remember { mutableStateOf(false) }
+    val mfaFocusRequester = remember { FocusRequester() }
+    val canBiometricOnDevice = remember(context) { BiometricAuthManager.isAvailable(context) }
+    var selectedBioUid by remember(biometricAccounts) {
+        mutableStateOf(biometricAccounts.firstOrNull()?.uid.orEmpty())
+    }
+
+    BackHandler {
+        if (isPinKeypadActive) {
+            isPinKeypadActive = false
+        } else {
+            onBack()
+        }
+    }
 
     LaunchedEffect(errorBanner) {
         if (errorBanner != null && (
@@ -601,9 +629,16 @@ fun LoginScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = 14.dp,
+                    bottom = if (isPinKeypadActive) 280.dp else 20.dp
+                )
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -735,22 +770,17 @@ fun LoginScreen(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 17.sp
                     ),
+                    modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
                     testTag = "login_uid_input"
                 )
 
                 Spacer(Modifier.height(16.dp))
                 FleearnTrackedLabel(strings.pinLabel)
-                FleearnDarkInputField(
+                FleearnPinInputField(
                     value = pin,
-                    onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
                     placeholder = "6-digit PIN",
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    textStyle = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 17.sp,
-                        letterSpacing = 4.sp
-                    ),
+                    isActive = isPinKeypadActive,
+                    onActivate = { isPinKeypadActive = true },
                     testTag = "login_pin_input"
                 )
 
@@ -767,6 +797,9 @@ fun LoginScreen(
                             fontSize = 17.sp,
                             letterSpacing = 4.sp
                         ),
+                        modifier = Modifier
+                            .focusRequester(mfaFocusRequester)
+                            .onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
                         testTag = "login_totp_input"
                     )
                 }
@@ -785,7 +818,10 @@ fun LoginScreen(
                         )
                     }
                     TextButton(
-                        onClick = { showForgotDialog = true },
+                        onClick = {
+                            isPinKeypadActive = false
+                            showForgotDialog = true
+                        },
                         modifier = Modifier.testTag("forgot_password_btn")
                     ) {
                         Text(strings.forgotPassword, color = FleearnMagentaBright, fontWeight = FontWeight.SemiBold)
@@ -796,10 +832,74 @@ fun LoginScreen(
                 FleearnPrimaryButton(
                     text = if (isLoading) "Authenticating..." else strings.loginTitle,
                     enabled = !isLoading && uid.length == 10 && pin.length == 6,
-                    onClick = { onLoginSubmit(uid, pin, mfaCode.takeIf { showMfaField && it.isNotBlank() }) },
+                    onClick = {
+                        isPinKeypadActive = false
+                        onLoginSubmit(uid, pin, mfaCode.takeIf { showMfaField && it.isNotBlank() })
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "login_submit_btn"
                 )
+
+                if (biometricAccounts.isNotEmpty() && canBiometricOnDevice) {
+                    val matchedBio = biometricAccounts.firstOrNull { it.uid == uid.trim() }
+                        ?: biometricAccounts.firstOrNull { it.uid == selectedBioUid }
+                        ?: biometricAccounts.first()
+                    Spacer(Modifier.height(12.dp))
+                    if (biometricAccounts.size > 1) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            biometricAccounts.take(3).forEach { entry ->
+                                FilterChip(
+                                    selected = matchedBio.uid == entry.uid,
+                                    onClick = {
+                                        selectedBioUid = entry.uid
+                                        uid = entry.uid
+                                    },
+                                    label = { Text("${entry.name} (${entry.uid.takeLast(4)})", fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    OutlinedButton(
+                        enabled = !isLoading,
+                        onClick = {
+                            isPinKeypadActive = false
+                            val target = matchedBio
+                            uid = target.uid
+                            BiometricAuthManager.authenticate(
+                                context = context,
+                                title = "Biometric Login (Premium)",
+                                subtitle = "UID ${target.uid} (${target.name}) লগইন করতে ফিঙ্গারপ্রিন্ট দিন",
+                                onSuccess = {
+                                    onBiometricLogin(target.uid, mfaCode.takeIf { showMfaField && it.isNotBlank() })
+                                },
+                                onError = onShowError
+                            )
+                        },
+                        border = BorderStroke(1.dp, FleearnMagenta.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("login_biometric_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Fingerprint,
+                            contentDescription = "Fingerprint Login",
+                            tint = FleearnMagentaBright,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Fingerprint Login · ${matchedBio.name} (${matchedBio.uid.takeLast(4)})",
+                            color = FleearnMagentaBright,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(18.dp))
@@ -812,6 +912,26 @@ fun LoginScreen(
                     .clickable(onClick = onGoToSignUp)
                     .padding(12.dp)
                     .testTag("login_to_signup_link")
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isPinKeypadActive,
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            FleearnCustomPinKeyboard(
+                onDigit = { d -> if (pin.length < 6) pin += d },
+                onDelete = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
+                onNext = {
+                    isPinKeypadActive = false
+                    if (showMfaField) {
+                        runCatching { mfaFocusRequester.requestFocus() }
+                    } else if (!isLoading && uid.length == 10 && pin.length == 6) {
+                        onLoginSubmit(uid, pin, null)
+                    }
+                }
             )
         }
     }
@@ -985,70 +1105,44 @@ private fun ClaimSuperAdminDialog(
     var email by remember { mutableStateOf("hello.fleearn@yahoo.com") }
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    var activePinField by remember { mutableIntStateOf(0) } // 0 = none, 1 = pin, 2 = confirmPin
 
     val pinMismatch = confirmPin.isNotEmpty() && pin != confirmPin
     val isValid = pin.length == 6 && pin == confirmPin && name.isNotBlank()
 
-    AlertDialog(
+    FleearnPinCapableDialog(
         onDismissRequest = onDismiss,
+        pinKeyboardVisible = activePinField != 0,
+        onDismissPinKeyboard = { activePinField = 0 },
+        onPinDigit = { d ->
+            when (activePinField) {
+                1 -> if (pin.length < 6) pin += d
+                2 -> if (confirmPin.length < 6) confirmPin += d
+            }
+        },
+        onPinDelete = {
+            when (activePinField) {
+                1 -> if (pin.isNotEmpty()) pin = pin.dropLast(1)
+                2 -> if (confirmPin.isNotEmpty()) confirmPin = confirmPin.dropLast(1)
+            }
+        },
+        onPinNext = {
+            when (activePinField) {
+                1 -> activePinField = 2
+                2 -> {
+                    activePinField = 0
+                    if (isValid && !isLoading) {
+                        onSubmit(pin, name.trim(), email.trim())
+                    }
+                }
+            }
+        },
         title = {
             Text(
                 text = "Set Super Admin PIN",
                 fontFamily = SpaceGroteskFontFamily,
                 fontWeight = FontWeight.Bold
             )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Primary UID: 2506602591\nAfter saving your PIN, Google Authenticator linking will open automatically.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Admin Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Admin Email") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
-                    label = { Text("New 6-Digit PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("claim_admin_pin_input")
-                )
-                OutlinedTextField(
-                    value = confirmPin,
-                    onValueChange = { if (it.length <= 6) confirmPin = it.filter(Char::isDigit) },
-                    label = { Text("Confirm 6-Digit PIN") },
-                    isError = pinMismatch,
-                    supportingText = if (pinMismatch) {
-                        { Text("PINs do not match") }
-                    } else null,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("claim_admin_confirm_pin_input")
-                )
-            }
         },
         confirmButton = {
             FleearnPrimaryButton(
@@ -1061,7 +1155,51 @@ private fun ClaimSuperAdminDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
-    )
+    ) {
+        Text(
+            text = "Primary UID: 2506602591\nAfter saving your PIN, Google Authenticator linking will open automatically.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Admin Name") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { if (it.isFocused) activePinField = 0 }
+        )
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("Admin Email") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { if (it.isFocused) activePinField = 0 }
+        )
+        FleearnPinInputField(
+            value = pin,
+            label = "New 6-Digit PIN",
+            placeholder = "Tap to enter 6-digit PIN",
+            outlinedStyle = true,
+            isActive = activePinField == 1,
+            onActivate = { activePinField = 1 },
+            testTag = "claim_admin_pin_input"
+        )
+        FleearnPinInputField(
+            value = confirmPin,
+            label = "Confirm 6-Digit PIN",
+            placeholder = "Tap to confirm 6-digit PIN",
+            outlinedStyle = true,
+            isActive = activePinField == 2,
+            isError = pinMismatch,
+            supportingText = if (pinMismatch) "PINs do not match" else null,
+            onActivate = { activePinField = 2 },
+            testTag = "claim_admin_confirm_pin_input"
+        )
+    }
 }
 
 @Composable
@@ -1073,51 +1211,29 @@ private fun ForgotPinDialog(
     var contactVerification by remember { mutableStateOf("") }
     var mfaCode by remember { mutableStateOf("") }
     var newPin by remember { mutableStateOf("") }
+    var isPinKeypadActive by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    val valid = targetUid.length == 10 && contactVerification.isNotBlank() && newPin.length == 6
+
+    FleearnPinCapableDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Reset PIN", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = targetUid,
-                    onValueChange = { if (it.length <= 10) targetUid = it.filter(Char::isDigit) },
-                    label = { Text("10-Digit UID") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = contactVerification,
-                    onValueChange = { contactVerification = it },
-                    label = { Text("Registered Mobile or Email") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = mfaCode,
-                    onValueChange = { if (it.length <= 6) mfaCode = it.filter(Char::isDigit) },
-                    label = { Text("2FA Code (if enabled)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = newPin,
-                    onValueChange = { if (it.length <= 6) newPin = it.filter(Char::isDigit) },
-                    label = { Text("New 6-Digit PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+        pinKeyboardVisible = isPinKeypadActive,
+        onDismissPinKeyboard = { isPinKeypadActive = false },
+        onPinDigit = { d -> if (newPin.length < 6) newPin += d },
+        onPinDelete = { if (newPin.isNotEmpty()) newPin = newPin.dropLast(1) },
+        onPinNext = {
+            isPinKeypadActive = false
+            if (valid) {
+                onSubmit(
+                    targetUid,
+                    contactVerification.trim(),
+                    mfaCode.takeIf { it.isNotBlank() },
+                    newPin
                 )
             }
         },
+        title = { Text("Reset PIN", fontWeight = FontWeight.Bold) },
         confirmButton = {
-            val valid = targetUid.length == 10 && contactVerification.isNotBlank() && newPin.length == 6
             FleearnPrimaryButton(
                 text = "Reset PIN",
                 enabled = valid,
@@ -1132,5 +1248,44 @@ private fun ForgotPinDialog(
             )
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+    ) {
+        OutlinedTextField(
+            value = targetUid,
+            onValueChange = { if (it.length <= 10) targetUid = it.filter(Char::isDigit) },
+            label = { Text("10-Digit UID") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+        )
+        OutlinedTextField(
+            value = contactVerification,
+            onValueChange = { contactVerification = it },
+            label = { Text("Registered Mobile or Email") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+        )
+        OutlinedTextField(
+            value = mfaCode,
+            onValueChange = { if (it.length <= 6) mfaCode = it.filter(Char::isDigit) },
+            label = { Text("2FA Code (if enabled)") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { if (it.isFocused) isPinKeypadActive = false }
+        )
+        FleearnPinInputField(
+            value = newPin,
+            label = "New 6-Digit PIN",
+            placeholder = "Tap to enter 6-digit PIN",
+            outlinedStyle = true,
+            isActive = isPinKeypadActive,
+            onActivate = { isPinKeypadActive = true },
+            testTag = "forgot_pin_new_input"
+        )
+    }
 }

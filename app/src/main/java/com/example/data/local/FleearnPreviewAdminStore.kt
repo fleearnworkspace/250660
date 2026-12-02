@@ -2128,7 +2128,7 @@ class FleearnPreviewAdminStore(
             ?: return@withLock Result.failure(IllegalArgumentException("Account not found."))
         val fee = FleearnDomainEngine.TEAM_CREATE_FEE_BDT
         if (user.balanceBdt < fee) {
-            return@withLock Result.failure(IllegalStateException("Insufficient balance (${fee.toInt()} FSD required)."))
+            return@withLock Result.failure(IllegalStateException("Insufficient balance (${fee.toInt()} BDT required)."))
         }
         if (state.teams.any { it.name.equals(cleanName, ignoreCase = true) }) {
             return@withLock Result.failure(IllegalArgumentException("Team '$cleanName' already exists."))

@@ -63,6 +63,9 @@ fun PublisherPanelRoot(
     isLoading: Boolean,
     unreadNotificationCount: Int = 0,
     withdrawBanks: WithdrawBankSettings = WithdrawBankSettings(),
+    isBiometricEnabled: Boolean = false,
+    onRequestBiometricPin: () -> String? = { null },
+    onShowError: (String) -> Unit = {},
     publisherChats: List<PublisherChatThreadSummary> = emptyList(),
     onRefreshChats: () -> Unit = {},
     onNotificationsClick: () -> Unit,
@@ -98,22 +101,29 @@ fun PublisherPanelRoot(
 
     when (subView) {
         "withdraw" -> {
-            WithdrawScreen(
-                profile = profile,
-                isLoading = isLoading,
-                withdrawBanks = withdrawBanks,
-                onBack = { subView = null },
-                onSubmitWithdraw = onSubmitWithdraw
-            )
+            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+                WithdrawScreen(
+                    profile = profile,
+                    isLoading = isLoading,
+                    withdrawBanks = withdrawBanks,
+                    isBiometricEnabled = isBiometricEnabled,
+                    onRequestBiometricPin = onRequestBiometricPin,
+                    onShowError = onShowError,
+                    onBack = { subView = null },
+                    onSubmitWithdraw = onSubmitWithdraw
+                )
+            }
             return
         }
         "notice" -> {
-            NoticeScreen(
-                notices = notices,
-                onRefresh = onLoadNotices,
-                onOpenUrl = onOpenUrl,
-                onBack = { subView = null }
-            )
+            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+                NoticeScreen(
+                    notices = notices,
+                    onRefresh = onLoadNotices,
+                    onOpenUrl = onOpenUrl,
+                    onBack = { subView = null }
+                )
+            }
             return
         }
     }
@@ -665,7 +675,7 @@ private fun PublisherSupportOrReportDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (type == "SUPPORT") "Publisher Support" else "Report an Issue", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Subject / Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Details") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = telegram, onValueChange = { telegram = it }, label = { Text("Telegram Username (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -694,7 +704,7 @@ private fun PublisherFeedbackDialog(
         onDismissRequest = onDismiss,
         title = { Text("Rate Fleearn Platform", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     (1..5).forEach { s ->
                         IconButton(onClick = { stars = s }) {
@@ -916,7 +926,7 @@ private fun CreateAdCampaignDialog(
         onDismissRequest = onDismiss,
         title = { Text("Create Banner Ad Campaign") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Ad Headline") }, singleLine = true)
                 OutlinedTextField(value = targetUrl, onValueChange = { targetUrl = it }, label = { Text("Target Link URL (Optional)") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -988,7 +998,7 @@ private fun CreateProductPostDialog(
         onDismissRequest = onDismiss,
         title = { Text("Post Reselling Product") },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Product Title") }, singleLine = true)
                 OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Product Description") })
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

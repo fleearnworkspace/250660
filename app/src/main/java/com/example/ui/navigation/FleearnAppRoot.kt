@@ -116,10 +116,13 @@ fun FleearnAppRoot(
                                     serverConnection = state.serverConnection,
                                     pendingTotpSetup = state.pendingTotpSetup,
                                     maintenancePopupTitle = null,
+                                    biometricAccounts = state.preferences.biometricAccounts,
                                     onRetryServerCheck = viewModel::checkServerConnection,
                                     onBootstrapSuperAdmin = viewModel::bootstrapSuperAdmin,
                                     onBack = { showAddAccountLogin = false },
                                     onLoginSubmit = viewModel::login,
+                                    onBiometricLogin = viewModel::loginWithBiometric,
+                                    onShowError = { viewModel.showMessage(it) },
                                     onVerifyInitialTotp = viewModel::verifyInitialTotpAndLogin,
                                     onDismissTotpSetup = viewModel::dismissPendingTotpSetup,
                                     onDismissMaintenancePopup = viewModel::dismissMaintenancePopup,
@@ -153,10 +156,13 @@ fun FleearnAppRoot(
                                         serverConnection = state.serverConnection,
                                         pendingTotpSetup = state.pendingTotpSetup,
                                         maintenancePopupTitle = null,
+                                        biometricAccounts = state.preferences.biometricAccounts,
                                         onRetryServerCheck = viewModel::checkServerConnection,
                                         onBootstrapSuperAdmin = viewModel::bootstrapSuperAdmin,
                                         onBack = { authRoute = AuthRoute.HELLO },
                                         onLoginSubmit = viewModel::login,
+                                        onBiometricLogin = viewModel::loginWithBiometric,
+                                        onShowError = { viewModel.showMessage(it) },
                                         onVerifyInitialTotp = viewModel::verifyInitialTotpAndLogin,
                                         onDismissTotpSetup = viewModel::dismissPendingTotpSetup,
                                         onDismissMaintenancePopup = viewModel::dismissMaintenancePopup,
@@ -311,6 +317,9 @@ fun FleearnAppRoot(
                                         isLoading = state.isLoading,
                                         unreadNotificationCount = state.unreadNotificationCount,
                                         withdrawBanks = state.withdrawBanks,
+                                        isBiometricEnabled = state.isCurrentUserBiometricEnabled,
+                                        onRequestBiometricPin = viewModel::decryptCurrentUserBiometricPin,
+                                        onShowError = { viewModel.showMessage(it) },
                                         publisherChats = state.publisherChats,
                                         onRefreshChats = viewModel::loadPublisherChats,
                                         onNotificationsClick = {
@@ -660,6 +669,9 @@ private fun UserPanelRoot(
                 SendMoneyScreen(
                     profile = state.currentUser,
                     isLoading = state.isLoading,
+                    isBiometricEnabled = state.isCurrentUserBiometricEnabled,
+                    onRequestBiometricPin = viewModel::decryptCurrentUserBiometricPin,
+                    onShowError = { viewModel.showMessage(it) },
                     onBack = { showSendMoneyScreen = false },
                     onSubmitSendMoney = { uid, amt, pin ->
                         viewModel.sendMoney(uid, amt, pin)
@@ -711,6 +723,9 @@ private fun UserPanelRoot(
                     profile = state.currentUser,
                     isLoading = state.isLoading,
                     withdrawBanks = state.withdrawBanks,
+                    isBiometricEnabled = state.isCurrentUserBiometricEnabled,
+                    onRequestBiometricPin = viewModel::decryptCurrentUserBiometricPin,
+                    onShowError = { viewModel.showMessage(it) },
                     onBack = { activeHomeAction = null },
                     onSubmitWithdraw = viewModel::submitWithdraw
                 )
@@ -876,7 +891,11 @@ private fun UserPanelRoot(
                         onSelectCallerTune = viewModel::selectCallerTune,
                         onSwitchAccount = viewModel::switchSavedAccount,
                         onRemoveSavedAccount = viewModel::removeSavedAccount,
-                        onAddAnotherAccount = onOpenAddAccountLogin
+                        onAddAnotherAccount = onOpenAddAccountLogin,
+                        onEnableBiometric = viewModel::enableBiometricForCurrentUser,
+                        onDisableBiometric = viewModel::disableBiometricForCurrentUser,
+                        onRequestBiometricPin = viewModel::decryptCurrentUserBiometricPin,
+                        onShowError = { viewModel.showMessage(it) }
                     )
 
                     "job" -> UserJobScreen(

@@ -29,7 +29,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,7 +104,7 @@ fun UserJobScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().imePadding(),
         contentPadding = PaddingValues(bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -468,7 +467,7 @@ fun CreateMicroJobDialog(
         onDismissRequest = onDismiss,
         title = { Text("Create Micro Job (+10% Fee)", fontWeight = FontWeight.Bold) },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Job Title") }, singleLine = true)
                 OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Job Description") })
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -557,7 +556,7 @@ private fun SubmitJobProofDialog(
         onDismissRequest = onDismiss,
         title = { Text(job.title, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(job.description)
                 Text("Reward: ${com.example.core.localization.formatMoney(job.pricePerSlotBdt)}", color = LocalFleearnColors.current.profitGreen, fontWeight = FontWeight.Bold)
                 OutlinedTextField(value = proofText, onValueChange = { proofText = it }, label = { Text("Work Proof Details") })

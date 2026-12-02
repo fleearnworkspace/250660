@@ -13,6 +13,12 @@ import kotlinx.coroutines.flow.map
 
 private val Context.fleearnDataStore by preferencesDataStore(name = "fleearn_prefs")
 
+data class BiometricAccountEntry(
+    val uid: String,
+    val name: String,
+    val photoUrl: String? = null
+)
+
 data class UserAppPreferences(
     val permissionsPromptedOnce: Boolean = false,
     val isDarkTheme: Boolean = true,
@@ -41,7 +47,9 @@ data class UserAppPreferences(
     val selectedBgmUrl: String? = null,
     val selectedBgmTitle: String? = null,
     val lastUpdatePopupShownMs: Long = 0L,
-    val savedAccountsJson: String? = null
+    val savedAccountsJson: String? = null,
+    val biometricEncryptedPins: Map<String, String> = emptyMap(),
+    val biometricAccounts: List<BiometricAccountEntry> = emptyList()
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -75,6 +83,8 @@ class AppPreferencesRepository(private val context: Context) {
         val SELECTED_BGM_TITLE = stringPreferencesKey("selected_bgm_title")
         val LAST_UPDATE_POPUP_MS = longPreferencesKey("last_update_popup_ms")
         val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
+        val BIOMETRIC_PINS_JSON = stringPreferencesKey("biometric_pins_json")
+        val BIOMETRIC_ACCOUNTS_JSON = stringPreferencesKey("biometric_accounts_json")
     }
 
     val preferencesFlow: Flow<UserAppPreferences> = context.fleearnDataStore.data.map { prefs ->
@@ -106,7 +116,9 @@ class AppPreferencesRepository(private val context: Context) {
             selectedBgmUrl = prefs[Keys.SELECTED_BGM_URL],
             selectedBgmTitle = prefs[Keys.SELECTED_BGM_TITLE],
             lastUpdatePopupShownMs = prefs[Keys.LAST_UPDATE_POPUP_MS] ?: 0L,
-            savedAccountsJson = prefs[Keys.SAVED_ACCOUNTS_JSON]
+            savedAccountsJson = prefs[Keys.SAVED_ACCOUNTS_JSON],
+            biometricEncryptedPins = parseStringMap(prefs[Keys.BIOMETRIC_PINS_JSON]),
+            biometricAccounts = parseBiometricAccounts(prefs[Keys.BIOMETRIC_ACCOUNTS_JSON])
         )
     }
 
@@ -123,6 +135,24 @@ class AppPreferencesRepository(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyMap())
+    }
+
+    private fun parseBiometricAccounts(raw: String?): List<BiometricAccountEntry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val uid = item.optString("uid").trim()
+                    val name = item.optString("name").trim()
+                    val photo = item.optString("photoUrl").trim().takeIf { it.isNotEmpty() }
+                    if (uid.isNotBlank()) {
+                        add(BiometricAccountEntry(uid = uid, name = name.ifBlank { uid }, photoUrl = photo))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun markPermissionsPrompted() {
@@ -274,6 +304,69 @@ class AppPreferencesRepository(private val context: Context) {
                 prefs.remove(Keys.CACHED_PROFILE_JSON)
             } else {
                 prefs[Keys.CACHED_PROFILE_JSON] = json
+            }
+        }
+    }
+
+    suspend fun setBiometricEnrollment(
+        uid: String,
+        name: String,
+        photoUrl: String?,
+        encryptedPin: String
+    ) {
+        context.fleearnDataStore.edit { prefs ->
+            val currentPins = parseStringMap(prefs[Keys.BIOMETRIC_PINS_JSON]).toMutableMap()
+            currentPins[uid] = encryptedPin
+            val pinsObj = org.json.JSONObject()
+            currentPins.forEach { (k, v) -> pinsObj.put(k, v) }
+            prefs[Keys.BIOMETRIC_PINS_JSON] = pinsObj.toString()
+
+            val accounts = parseBiometricAccounts(prefs[Keys.BIOMETRIC_ACCOUNTS_JSON])
+                .filterNot { it.uid == uid }
+                .toMutableList()
+            accounts.add(0, BiometricAccountEntry(uid = uid, name = name, photoUrl = photoUrl))
+            val arr = org.json.JSONArray()
+            accounts.take(8).forEach { entry ->
+                arr.put(
+                    org.json.JSONObject().apply {
+                        put("uid", entry.uid)
+                        put("name", entry.name)
+                        if (!entry.photoUrl.isNullOrBlank()) put("photoUrl", entry.photoUrl)
+                    }
+                )
+            }
+            prefs[Keys.BIOMETRIC_ACCOUNTS_JSON] = arr.toString()
+        }
+    }
+
+    suspend fun removeBiometricEnrollment(uid: String) {
+        context.fleearnDataStore.edit { prefs ->
+            val currentPins = parseStringMap(prefs[Keys.BIOMETRIC_PINS_JSON]).toMutableMap()
+            currentPins.remove(uid)
+            if (currentPins.isEmpty()) {
+                prefs.remove(Keys.BIOMETRIC_PINS_JSON)
+            } else {
+                val pinsObj = org.json.JSONObject()
+                currentPins.forEach { (k, v) -> pinsObj.put(k, v) }
+                prefs[Keys.BIOMETRIC_PINS_JSON] = pinsObj.toString()
+            }
+
+            val accounts = parseBiometricAccounts(prefs[Keys.BIOMETRIC_ACCOUNTS_JSON])
+                .filterNot { it.uid == uid }
+            if (accounts.isEmpty()) {
+                prefs.remove(Keys.BIOMETRIC_ACCOUNTS_JSON)
+            } else {
+                val arr = org.json.JSONArray()
+                accounts.forEach { entry ->
+                    arr.put(
+                        org.json.JSONObject().apply {
+                            put("uid", entry.uid)
+                            put("name", entry.name)
+                            if (!entry.photoUrl.isNullOrBlank()) put("photoUrl", entry.photoUrl)
+                        }
+                    )
+                }
+                prefs[Keys.BIOMETRIC_ACCOUNTS_JSON] = arr.toString()
             }
         }
     }

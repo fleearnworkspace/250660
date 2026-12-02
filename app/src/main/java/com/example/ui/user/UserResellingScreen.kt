@@ -135,7 +135,7 @@ fun UserResellingScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().imePadding(),
         contentPadding = PaddingValues(bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -347,7 +347,7 @@ fun UserResellingScreen(
             onDismissRequest = { showOrdersDialog = false },
             title = { Text("Track Reselling Orders", fontWeight = FontWeight.Bold) },
             text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (myOrders.isEmpty()) {
                         Text("No reselling orders placed yet.")
                     } else {
@@ -440,7 +440,7 @@ private fun ResellOrderNowDialog(
         title = { Text("Order ${product.title}", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (selectedVariants.isNotEmpty()) {

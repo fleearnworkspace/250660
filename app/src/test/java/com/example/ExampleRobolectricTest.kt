@@ -31,6 +31,7 @@ class ExampleRobolectricTest {
   @Test
   fun `main activity launches without crashing and normalized base url has https scheme`() {
     val baseUrl = NetworkModule.normalizedBaseUrl()
+    assertEquals("https://250660.fleearnworkspace.workers.dev/", baseUrl)
     assertTrue("Base URL must start with https:// but was $baseUrl", baseUrl.startsWith("https://"))
     assertTrue("Base URL must end with / but was $baseUrl", baseUrl.endsWith("/"))
     composeTestRule.waitForIdle()

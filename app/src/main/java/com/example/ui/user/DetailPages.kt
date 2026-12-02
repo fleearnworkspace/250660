@@ -103,6 +103,7 @@ fun MicroJobDetailScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(bottom = 124.dp)
     ) {
@@ -432,6 +433,7 @@ fun ResellProductDetailScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(bottom = 124.dp)
     ) {
@@ -782,7 +784,7 @@ private fun ReportProblemDialog(
         onDismissRequest = onDismiss,
         title = { Text("Report a Problem", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },

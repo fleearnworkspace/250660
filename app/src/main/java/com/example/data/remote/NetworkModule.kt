@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 
 object NetworkModule {
 
-    private const val DEFAULT_LIVE_WORKER_URL = "https://fleearn-original.fleearnworkspace.workers.dev/"
+    private const val DEFAULT_LIVE_WORKER_URL = "https://250660.fleearnworkspace.workers.dev/"
 
     @Volatile
     var currentBearerToken: String? = null
@@ -46,6 +46,7 @@ object NetworkModule {
         val rawBase = if (
             configured.isBlank() ||
             configured.equals("https://api.fleearn.com", ignoreCase = true) ||
+            configured.contains("fleearn-original", ignoreCase = true) ||
             configured.contains("example.workers.dev", ignoreCase = true) ||
             configured.contains("PLACEHOLDER", ignoreCase = true)
         ) {

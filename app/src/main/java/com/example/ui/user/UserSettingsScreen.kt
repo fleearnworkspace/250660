@@ -47,9 +47,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import coil.compose.AsyncImage
 import com.example.R
+import androidx.compose.ui.focus.onFocusChanged
 import com.example.core.crypto.TotpManager
 import com.example.core.launcher.AppIconSwitcher
 import com.example.core.localization.*
+import com.example.core.security.BiometricAuthManager
 import com.example.data.local.UserAppPreferences
 import com.example.data.remote.PromoValidationResponse
 import com.example.domain.logic.FleearnDomainEngine
@@ -63,6 +65,8 @@ import com.example.ui.components.DashedEmptyStateCard
 import com.example.ui.components.FleearnBackHeader
 import com.example.ui.components.FleearnDarkInputField
 import com.example.ui.components.FleearnLuxuryCard
+import com.example.ui.components.FleearnPinCapableDialog
+import com.example.ui.components.FleearnPinInputField
 import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.components.FleearnTopUserHeader
 import com.example.ui.components.FleearnTrackedLabel
@@ -118,14 +122,25 @@ fun UserSettingsScreen(
     onSelectCallerTune: (AudioTrackItem?) -> Unit = {},
     onSwitchAccount: (SavedAccountEntry) -> Unit = {},
     onRemoveSavedAccount: (String) -> Unit = {},
-    onAddAnotherAccount: () -> Unit = {}
+    onAddAnotherAccount: () -> Unit = {},
+    onEnableBiometric: (pin: String) -> Unit = {},
+    onDisableBiometric: () -> Unit = {},
+    onRequestBiometricPin: () -> String? = { null },
+    onShowError: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val strings = LocalFleearnStrings.current
     val ext = LocalFleearnColors.current
+
+    val isPlanExpired = profile?.planExpired == true ||
+        (profile?.activePlan != null && profile.activePlan != PlanTier.NONE && profile.planDaysRemaining <= 0)
+    val isActivePremium = profile?.activePlan == PlanTier.PREMIUM && !isPlanExpired
+    val isBiometricEnabled = isActivePremium && (profile?.uid in preferences.biometricEncryptedPins)
 
     var subPage by remember(initialSubPage) { mutableStateOf(initialSubPage) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showTotpDialog by remember { mutableStateOf(false) }
+    var showEnableBiometricDialog by remember { mutableStateOf(false) }
     var showSupportOrReport by remember { mutableStateOf<String?>(null) }
     var showFeedbackDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -291,6 +306,87 @@ fun UserSettingsScreen(
             }
         }
 
+        // Biometric Login & PIN Bypass Card (Strictly Active Premium Only)
+        item {
+            val handleToggleBiometric: () -> Unit = {
+                if (!isActivePremium) {
+                    onShowError("Biometric Login ও PIN Bypass শুধু সক্রিয় Premium প্ল্যান ইউজারদের জন্য।")
+                    subPage = SettingsSubPage.PLANS
+                    onUpgradeToPremiumClick()
+                } else if (isBiometricEnabled) {
+                    onDisableBiometric()
+                } else {
+                    val unavailable = BiometricAuthManager.availabilityMessage(context)
+                    if (unavailable != null) {
+                        onShowError(unavailable)
+                    } else {
+                        showEnableBiometricDialog = true
+                    }
+                }
+            }
+            FleearnLuxuryCard(
+                cornerRadius = 22.dp,
+                onClick = handleToggleBiometric,
+                borderColor = if (isBiometricEnabled) ext.profitGreen.copy(alpha = 0.55f) else null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("settings_biometric_card")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Fingerprint,
+                        contentDescription = "Biometric Login",
+                        tint = if (isBiometricEnabled) ext.profitGreen else FleearnMagentaBright,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Biometric Login",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (isBiometricEnabled) ext.profitGreen.copy(alpha = 0.16f) else ext.softAccentBg,
+                                border = BorderStroke(1.dp, if (isBiometricEnabled) ext.profitGreen.copy(alpha = 0.4f) else FleearnMagenta.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = if (isBiometricEnabled) "ENABLED" else "PREMIUM ONLY",
+                                    color = if (isBiometricEnabled) ext.profitGreen else FleearnMagentaBright,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.6.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = when {
+                                !isActivePremium -> "শুধু সক্রিয় Premium প্ল্যান ইউজারদের জন্য — লগইন, সেন্ড মানি ও উইথড্রতে ফিঙ্গারপ্রিন্ট"
+                                isBiometricEnabled -> "Fingerprint Login ও PIN Bypass চালু আছে · ট্যাপ করে বন্ধ করুন"
+                                else -> "লগইন ও লেনদেনে PIN এর বদলে ফিঙ্গারপ্রিন্ট ব্যবহার করতে চালু করুন"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = isBiometricEnabled,
+                        onCheckedChange = { handleToggleBiometric() },
+                        modifier = Modifier.testTag("settings_biometric_switch")
+                    )
+                }
+            }
+        }
+
         // Full-Width Plan Card
         item {
             FleearnLuxuryCard(
@@ -387,8 +483,22 @@ fun UserSettingsScreen(
 
     if (showPinDialog) {
         ChangePinDialog(
+            isBiometricEnabled = isBiometricEnabled,
+            onRequestBiometricPin = onRequestBiometricPin,
+            onShowError = onShowError,
             onDismiss = { showPinDialog = false },
             onConfirm = { oldPin, newPin -> showPinDialog = false; onUpdatePin(oldPin, newPin) }
+        )
+    }
+
+    if (showEnableBiometricDialog) {
+        EnableBiometricDialog(
+            onDismiss = { showEnableBiometricDialog = false },
+            onShowError = onShowError,
+            onConfirm = { pin ->
+                showEnableBiometricDialog = false
+                onEnableBiometric(pin)
+            }
         )
     }
 
@@ -428,6 +538,9 @@ fun UserSettingsScreen(
 
     if (showDeleteDialog) {
         DeleteAccountConfirmDialog(
+            isBiometricEnabled = isBiometricEnabled,
+            onRequestBiometricPin = onRequestBiometricPin,
+            onShowError = onShowError,
             onDismiss = { showDeleteDialog = false },
             onConfirm = { pin -> showDeleteDialog = false; onDeleteAccount(pin) }
         )
@@ -569,6 +682,8 @@ private fun ProfileEditSubScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(bottom = 118.dp)
     ) {
@@ -782,7 +897,12 @@ private fun PlansHubSubScreen(
     val isExpired = profile?.planExpired == true ||
         (profile?.activePlan != null && profile.activePlan != PlanTier.NONE && profile.planDaysRemaining <= 0)
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .imePadding()
+    ) {
         FleearnBackHeader(
             title = "Plan",
             subtitle = "My plan · Discover plans",
@@ -1222,6 +1342,8 @@ private fun AccessibilitySubScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(bottom = 118.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1878,25 +2000,183 @@ private fun AccessibilityFeatureRowCard(
 }
 
 @Composable
-private fun ChangePinDialog(onDismiss: () -> Unit, onConfirm: (String, String) -> Unit) {
-    var oldPin by remember { mutableStateOf("") }
-    var newPin by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf("") }
-    AlertDialog(
+private fun EnableBiometricDialog(
+    onDismiss: () -> Unit,
+    onShowError: (String) -> Unit,
+    onConfirm: (pin: String) -> Unit
+) {
+    val context = LocalContext.current
+    var pin by remember { mutableStateOf("") }
+    var isPinKeypadActive by remember { mutableStateOf(true) }
+
+    val launchFingerprintPrompt: () -> Unit = {
+        isPinKeypadActive = false
+        BiometricAuthManager.authenticate(
+            context = context,
+            title = "Enable Biometric Login",
+            subtitle = "ফিঙ্গারপ্রিন্ট যাচাই করে বায়োমেট্রিক লগইন চালু করুন",
+            onSuccess = { onConfirm(pin) },
+            onError = onShowError
+        )
+    }
+
+    FleearnPinCapableDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Update 6-Digit PIN") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = oldPin, onValueChange = { if (it.length <= 6) oldPin = it.filter(Char::isDigit) }, label = { Text("Old PIN") }, visualTransformation = PasswordVisualTransformation())
-                OutlinedTextField(value = newPin, onValueChange = { if (it.length <= 6) newPin = it.filter(Char::isDigit) }, label = { Text("New PIN") }, visualTransformation = PasswordVisualTransformation())
-                OutlinedTextField(value = confirm, onValueChange = { if (it.length <= 6) confirm = it.filter(Char::isDigit) }, label = { Text("Confirm New PIN") }, visualTransformation = PasswordVisualTransformation())
+        pinKeyboardVisible = isPinKeypadActive,
+        onDismissPinKeyboard = { isPinKeypadActive = false },
+        onPinDigit = { digit -> if (pin.length < 6) pin += digit },
+        onPinDelete = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
+        onPinNext = {
+            if (pin.length == 6) {
+                launchFingerprintPrompt()
+            } else {
+                isPinKeypadActive = false
+            }
+        },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = FleearnMagentaBright)
+                Text("Enable Biometric Login")
             }
         },
         confirmButton = {
-            FleearnPrimaryButton("Update", enabled = oldPin.length == 6 && newPin.length == 6 && newPin == confirm, onClick = { onConfirm(oldPin, newPin) })
+            FleearnPrimaryButton(
+                text = "Scan Fingerprint",
+                enabled = pin.length == 6,
+                onClick = launchFingerprintPrompt,
+                testTag = "enable_biometric_confirm_btn"
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    ) {
+        Text(
+            text = "Premium বায়োমেট্রিক লগইন এবং PIN বাইপাস চালু করতে আপনার বর্তমান ৬-ডিজিট PIN লিখে ফিঙ্গারপ্রিন্ট স্ক্যান করুন।",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FleearnPinInputField(
+            value = pin,
+            placeholder = "6-digit PIN",
+            label = "Current 6-Digit PIN",
+            outlinedStyle = true,
+            isActive = isPinKeypadActive,
+            onActivate = { isPinKeypadActive = true },
+            testTag = "enable_biometric_pin_input"
+        )
+    }
+}
+
+@Composable
+private fun ChangePinDialog(
+    isBiometricEnabled: Boolean = false,
+    onRequestBiometricPin: () -> String? = { null },
+    onShowError: (String) -> Unit = {},
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit
+) {
+    val context = LocalContext.current
+    var oldPin by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var activeField by remember { mutableIntStateOf(1) } // 1 = old, 2 = new, 3 = confirm, 0 = hidden
+    val canSubmit = oldPin.length == 6 && newPin.length == 6 && newPin == confirm
+    val canUseBiometric = isBiometricEnabled && BiometricAuthManager.isAvailable(context)
+
+    FleearnPinCapableDialog(
+        onDismissRequest = onDismiss,
+        pinKeyboardVisible = activeField != 0,
+        onDismissPinKeyboard = { activeField = 0 },
+        onPinDigit = { digit ->
+            when (activeField) {
+                1 -> if (oldPin.length < 6) oldPin += digit
+                2 -> if (newPin.length < 6) newPin += digit
+                3 -> if (confirm.length < 6) confirm += digit
+            }
+        },
+        onPinDelete = {
+            when (activeField) {
+                1 -> if (oldPin.isNotEmpty()) oldPin = oldPin.dropLast(1)
+                2 -> if (newPin.isNotEmpty()) newPin = newPin.dropLast(1)
+                3 -> if (confirm.isNotEmpty()) confirm = confirm.dropLast(1)
+            }
+        },
+        onPinNext = {
+            when (activeField) {
+                1 -> activeField = 2
+                2 -> activeField = 3
+                3 -> {
+                    activeField = 0
+                    if (canSubmit) onConfirm(oldPin, newPin)
+                }
+            }
+        },
+        title = { Text("Update 6-Digit PIN") },
+        confirmButton = {
+            FleearnPrimaryButton("Update", enabled = canSubmit, onClick = { onConfirm(oldPin, newPin) })
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+    ) {
+        FleearnPinInputField(
+            value = oldPin,
+            placeholder = "Old 6-digit PIN",
+            label = "Old PIN",
+            outlinedStyle = true,
+            isActive = activeField == 1,
+            onActivate = { activeField = 1 },
+            testTag = "change_pin_old_input"
+        )
+        if (canUseBiometric) {
+            OutlinedButton(
+                onClick = {
+                    activeField = 0
+                    BiometricAuthManager.authenticate(
+                        context = context,
+                        title = "Verify Old PIN",
+                        subtitle = "পুরাতন PIN অটো-ফিল করতে ফিঙ্গারপ্রিন্ট দিন",
+                        onSuccess = {
+                            val unlocked = onRequestBiometricPin()
+                            if (unlocked != null) {
+                                oldPin = unlocked
+                                activeField = 2
+                            }
+                        },
+                        onError = onShowError
+                    )
+                },
+                border = BorderStroke(1.dp, FleearnMagenta.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("change_pin_biometric_btn")
+            ) {
+                Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = FleearnMagentaBright, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Fill Old PIN via Fingerprint", color = FleearnMagentaBright, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+        }
+        FleearnPinInputField(
+            value = newPin,
+            placeholder = "New 6-digit PIN",
+            label = "New PIN",
+            outlinedStyle = true,
+            isActive = activeField == 2,
+            onActivate = { activeField = 2 },
+            testTag = "change_pin_new_input"
+        )
+        FleearnPinInputField(
+            value = confirm,
+            placeholder = "Confirm new PIN",
+            label = "Confirm New PIN",
+            outlinedStyle = true,
+            isError = confirm.length == 6 && confirm != newPin,
+            isActive = activeField == 3,
+            onActivate = { activeField = 3 },
+            testTag = "change_pin_confirm_input"
+        )
+    }
 }
 
 @Composable
@@ -1942,7 +2222,9 @@ private fun UserTwoFactorDialog(
                 )
             } else {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .imePadding(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -2037,7 +2319,12 @@ private fun SupportOrReportDialog(type: String, onDismiss: () -> Unit, onSubmit:
         onDismissRequest = onDismiss,
         title = { Text(if (type == "SUPPORT") "Submit Support Ticket" else "Submit Report") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") })
                 OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") })
                 OutlinedTextField(value = tg, onValueChange = { tg = it }, label = { Text("Telegram Username (Optional, @username)") })
@@ -2058,7 +2345,12 @@ private fun FeedbackDialog(onDismiss: () -> Unit, onSubmit: (Int, String) -> Uni
         onDismissRequest = onDismiss,
         title = { Text("Rate Fleearn") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
                     (1..5).forEach { s ->
                         IconButton(onClick = { stars = s }) {
@@ -2075,25 +2367,29 @@ private fun FeedbackDialog(onDismiss: () -> Unit, onSubmit: (Int, String) -> Uni
 }
 
 @Composable
-private fun DeleteAccountConfirmDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+private fun DeleteAccountConfirmDialog(
+    isBiometricEnabled: Boolean = false,
+    onRequestBiometricPin: () -> String? = { null },
+    onShowError: (String) -> Unit = {},
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val context = LocalContext.current
     var pin by remember { mutableStateOf("") }
-    AlertDialog(
+    var isPinKeypadActive by remember { mutableStateOf(true) }
+    val canUseBiometric = isBiometricEnabled && BiometricAuthManager.isAvailable(context)
+
+    FleearnPinCapableDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete Account Permanently", color = MaterialTheme.colorScheme.error) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Enter your 6-digit PIN to permanently delete your account:")
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { if (it.length <= 6) pin = it.filter(Char::isDigit) },
-                    label = { Text("6-Digit PIN") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+        pinKeyboardVisible = isPinKeypadActive,
+        onDismissPinKeyboard = { isPinKeypadActive = false },
+        onPinDigit = { digit -> if (pin.length < 6) pin += digit },
+        onPinDelete = { if (pin.isNotEmpty()) pin = pin.dropLast(1) },
+        onPinNext = {
+            isPinKeypadActive = false
+            if (pin.length == 6) onConfirm(pin)
         },
+        title = { Text("Delete Account Permanently", color = MaterialTheme.colorScheme.error) },
         confirmButton = {
             FleearnPrimaryButton(
                 "Confirm Delete",
@@ -2102,7 +2398,48 @@ private fun DeleteAccountConfirmDialog(onDismiss: () -> Unit, onConfirm: (String
             )
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+    ) {
+        Text("Enter your 6-digit PIN to permanently delete your account:")
+        FleearnPinInputField(
+            value = pin,
+            placeholder = "6-digit PIN",
+            label = "6-Digit PIN",
+            outlinedStyle = true,
+            isActive = isPinKeypadActive,
+            onActivate = { isPinKeypadActive = true },
+            testTag = "delete_account_pin_input"
+        )
+        if (canUseBiometric) {
+            OutlinedButton(
+                onClick = {
+                    isPinKeypadActive = false
+                    BiometricAuthManager.authenticate(
+                        context = context,
+                        title = "Verify Account Deletion",
+                        subtitle = "অ্যাকাউন্ট ডিলিট কনফার্ম করতে ফিঙ্গারপ্রিন্ট দিন",
+                        onSuccess = {
+                            val unlocked = onRequestBiometricPin()
+                            if (unlocked != null) {
+                                pin = unlocked
+                                onConfirm(unlocked)
+                            }
+                        },
+                        onError = onShowError
+                    )
+                },
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("delete_account_biometric_btn")
+            ) {
+                Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Verify Delete with Fingerprint", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
 }
 
 @Composable
