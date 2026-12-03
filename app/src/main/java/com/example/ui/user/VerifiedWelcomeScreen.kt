@@ -28,9 +28,8 @@ import com.example.core.localization.formatMoney
 import com.example.domain.model.VerifiedWelcomeInfo
 import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
-import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.LocalFleearnFontFamily
 
 @Composable
 fun VerifiedWelcomeScreen(
@@ -139,7 +138,7 @@ fun VerifiedWelcomeScreen(
 
                     Text(
                         text = "Congratulations!",
-                        fontFamily = SpaceGroteskFontFamily,
+                        fontFamily = LocalFleearnFontFamily.current,
                         fontSize = 28.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -221,7 +220,7 @@ private fun WelcomeDetailRow(
         )
         Text(
             text = value,
-            fontFamily = if (mono) JetBrainsMonoFontFamily else MaterialTheme.typography.bodyMedium.fontFamily,
+            fontFamily = if (mono) LocalFleearnFontFamily.current else MaterialTheme.typography.bodyMedium.fontFamily,
             fontWeight = FontWeight.Bold,
             color = if (highlight) FleearnMagentaBright else MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.End

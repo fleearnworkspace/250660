@@ -3,14 +3,18 @@ package com.example.ui.theme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 
 enum class AppGraphicsTheme(
@@ -344,17 +348,33 @@ val FleearnShapes = Shapes(
 fun FleearnTheme(
     darkTheme: Boolean = true,
     graphicsMode: String = "Obsidian",
+    fontStyleKey: String = "Roboto",
     content: @Composable () -> Unit
 ) {
     val activeGraphics = AppGraphicsTheme.fromKey(graphicsMode)
     val (colorScheme, extended) = buildThemeColors(darkTheme, activeGraphics)
+    val activeFont = remember(fontStyleKey) { AppFontOption.fromKey(fontStyleKey) }
+    val activeTypography = remember(activeFont) { buildFleearnTypography(activeFont.fontFamily) }
+    val currentDensity = LocalDensity.current
+    // Keep card/box geometry and typography balanced across OEM phones with tiny or oversized display/font scaling.
+    val normalizedDensity = remember(currentDensity.density, currentDensity.fontScale) {
+        Density(
+            density = currentDensity.density,
+            fontScale = currentDensity.fontScale.coerceIn(0.95f, 1.05f)
+        )
+    }
 
-    CompositionLocalProvider(LocalFleearnColors provides extended) {
+    CompositionLocalProvider(
+        LocalFleearnColors provides extended,
+        LocalFleearnFontFamily provides activeFont.fontFamily,
+        LocalDensity provides normalizedDensity
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = FleearnTypography,
-            shapes = FleearnShapes,
-            content = content
-        )
+            typography = activeTypography,
+            shapes = FleearnShapes
+        ) {
+            ProvideTextStyle(value = activeTypography.bodyMedium, content = content)
+        }
     }
 }

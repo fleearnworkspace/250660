@@ -1,11 +1,14 @@
 package com.example.ui.admin
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -19,10 +22,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.example.core.localization.LocalAppCurrency
 import com.example.core.localization.formatMoney
 import com.example.data.remote.*
@@ -32,8 +37,9 @@ import com.example.domain.model.*
 import com.example.ui.components.FleearnLuxuryCard
 import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.LocalFleearnFontFamily
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,6 +48,8 @@ fun AdminConsoleScreen(
     dashboard: AdminDashboardResponse?,
     activeTotpInspector: TotpSetupPayload?,
     isLoading: Boolean,
+    isAdminRefreshing: Boolean = false,
+    adminBusySection: String? = null,
     errorBanner: String?,
     onRefresh: () -> Unit,
     onReviewJob: (String, String) -> Unit,
@@ -112,6 +120,7 @@ fun AdminConsoleScreen(
     val isMod = role == UserRole.MODERATOR || dashboard?.actorRole == UserRole.MODERATOR
     val ext = LocalFleearnColors.current
     val currency = LocalAppCurrency.current
+    val context = LocalContext.current
 
     fun can(fn: AdminFunction): Boolean {
         if (isMod && fn in setOf(
@@ -219,6 +228,13 @@ fun AdminConsoleScreen(
                 }
             }
 
+            if (isAdminRefreshing) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(3.dp),
+                    color = FleearnMagentaBright
+                )
+            }
+
             when (tabs.getOrElse(selectedTab) { "Overview" }) {
                 "Overview" -> {
                     val profit = dashboard?.companyProfit
@@ -228,6 +244,9 @@ fun AdminConsoleScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (dashboard == null && isAdminRefreshing) {
+                            item { AdminSectionLoadingCard("Overview") }
+                        }
                         if (!isMod) {
                             item {
                                 FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
@@ -348,6 +367,9 @@ fun AdminConsoleScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (adminBusySection == "OPERATIONS" || (dashboard == null && isAdminRefreshing)) {
+                            item { AdminSectionLoadingCard("Operations") }
+                        }
                         if (activeOpQueue == null) {
                             item {
                                 Text("Operations Queues", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
@@ -508,6 +530,10 @@ fun AdminConsoleScreen(
                             modifier = Modifier.fillMaxWidth().testTag("admin_user_search_input")
                         )
                         Spacer(Modifier.height(10.dp))
+                        if (adminBusySection == "USERS" || (dashboard == null && isAdminRefreshing)) {
+                            AdminSectionLoadingCard("Users")
+                            Spacer(Modifier.height(8.dp))
+                        }
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(users, key = { it.uid }) { user ->
                                 FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
@@ -519,12 +545,56 @@ fun AdminConsoleScreen(
                                     Text("${user.name} (${user.role.name})", fontWeight = FontWeight.Bold)
                                     Text(
                                         "UID: ${user.uid} • Plan: ${user.activePlan.displayName}$planSuffix • ${user.accountStatus}",
-                                        fontFamily = JetBrainsMonoFontFamily
+                                        fontFamily = LocalFleearnFontFamily.current
                                     )
                                     Text(
                                         if (isMod) "Verify: ${if (user.hasBlueVerifyBadge) "Verified" else "No"}"
                                         else "Balance: ${formatMoney(user.balanceBdt, currency)} • Verify: ${if (user.hasBlueVerifyBadge) "Verified" else "No"}"
                                     )
+                                    if (user.latitude != null && user.longitude != null) {
+                                        val latLngText = String.format(Locale.US, "%.5f, %.5f", user.latitude, user.longitude)
+                                        val locLabel = user.locationAddress?.takeIf { it.isNotBlank() } ?: latLngText
+                                        Spacer(Modifier.height(4.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.weight(1f),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.LocationOn,
+                                                    contentDescription = "User Location",
+                                                    tint = FleearnMagentaBright,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "Location: $locLabel ($latLngText)",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        val uri = "geo:${user.latitude},${user.longitude}?q=${user.latitude},${user.longitude}(${Uri.encode(user.name)})".toUri()
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                                    }
+                                                }
+                                            ) {
+                                                Text("Map")
+                                            }
+                                        }
+                                    } else if (user.role == UserRole.USER || user.role == UserRole.PUBLISHER) {
+                                        Text(
+                                            text = "Location: Not shared yet",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Spacer(Modifier.height(8.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                         if (can(AdminFunction.EDIT_USER_PROFILE)) {
@@ -586,6 +656,7 @@ fun AdminConsoleScreen(
                 "Content" -> AdminContentMarketplaceTab(
                     actor = actor,
                     dashboard = dashboard,
+                    adminBusySection = adminBusySection,
                     onUpsertJob = onUpsertJob,
                     onDeleteJob = onDeleteJob,
                     onUpsertBanner = onUpsertBanner,
@@ -609,6 +680,7 @@ fun AdminConsoleScreen(
                 "Services" -> AdminServicesAndSettingsTab(
                     actor = actor,
                     dashboard = dashboard,
+                    adminBusySection = adminBusySection,
                     onDepositClick = onDepositClick,
                     onUpsertDriveOffer = onUpsertDriveOffer,
                     onDeleteDriveOffer = onDeleteDriveOffer,
@@ -628,6 +700,9 @@ fun AdminConsoleScreen(
 
                 "Tickets" -> {
                     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (adminBusySection == "TICKETS" || (dashboard == null && isAdminRefreshing)) {
+                            item { AdminSectionLoadingCard("Tickets") }
+                        }
                         items(dashboard?.ticketsAndReports.orEmpty(), key = { it.id }) { ticket ->
                             var replyText by remember { mutableStateOf(ticket.reply.orEmpty()) }
                             FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
@@ -657,6 +732,9 @@ fun AdminConsoleScreen(
                         it.role == UserRole.MODERATOR || it.role == UserRole.ADMIN || it.role == UserRole.SUPER_ADMIN
                     }
                     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (adminBusySection == "STAFF" || (dashboard == null && isAdminRefreshing)) {
+                            item { AdminSectionLoadingCard("Staff") }
+                        }
                         if (isSuperAdmin || can(AdminFunction.MANAGE_STAFF_ACCOUNTS)) {
                             item {
                                 FleearnPrimaryButton(
@@ -670,7 +748,7 @@ fun AdminConsoleScreen(
                         items(staffMembers, key = { it.uid }) { staff ->
                             FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
                                 Text("${staff.name} • ${staff.role.name}", fontWeight = FontWeight.Bold)
-                                Text("UID: ${staff.uid} • Status: ${staff.accountStatus}", fontFamily = JetBrainsMonoFontFamily)
+                                Text("UID: ${staff.uid} • Status: ${staff.accountStatus}", fontFamily = LocalFleearnFontFamily.current)
                                 if (staff.role == UserRole.MODERATOR) {
                                     Text("Granted Permissions: ${staff.grantedPermissions.size} enabled", color = FleearnMagentaBright, style = MaterialTheme.typography.bodySmall)
                                 }
@@ -690,6 +768,9 @@ fun AdminConsoleScreen(
 
                 "Audit" -> {
                     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (dashboard == null && isAdminRefreshing) {
+                            item { AdminSectionLoadingCard("Audit Logs") }
+                        }
                         item { Text("Immutable Audit Logs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
                         items(dashboard?.auditLogs.orEmpty(), key = { it.id }) { log ->
                             FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
@@ -831,5 +912,33 @@ fun AdminConsoleScreen(
             onRotateSecret = { code -> onRotateTotpSecret(setup.uid, code) },
             onDismiss = onDismissTotpInspector
         )
+    }
+}
+
+@Composable
+internal fun AdminSectionLoadingCard(sectionLabel: String) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, LocalFleearnColors.current.glassBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = FleearnMagentaBright
+            )
+            Text(
+                text = "Updating $sectionLabel...",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
     }
 }

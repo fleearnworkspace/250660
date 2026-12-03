@@ -54,6 +54,9 @@ interface FleearnApiService {
     @PUT("api/v1/user/profile")
     suspend fun updateProfile(@Body body: UpdateProfileRequest): ApiResponse<UserProfile>
 
+    @POST("api/v1/user/location")
+    suspend fun updateUserLocation(@Body body: UpdateLocationRequest): ApiResponse<UserProfile>
+
     @PUT("api/v1/user/pin")
     suspend fun updatePin(@Body body: UpdatePinRequest): ApiResponse<Unit>
 

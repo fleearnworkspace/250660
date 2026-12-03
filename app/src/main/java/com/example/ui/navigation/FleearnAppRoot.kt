@@ -1,6 +1,7 @@
 package com.example.ui.navigation
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -28,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.localization.LocalFleearnStrings
 import com.example.core.localization.ProvideFleearnLocale
+import com.example.core.location.UserLocationManager
 import com.example.core.rtc.CallUiState
 import com.example.data.remote.P2pCallSignalInfo
 import com.example.data.remote.SfuCallSessionInfo
@@ -42,6 +45,7 @@ import com.example.ui.theme.FleearnTheme
 import com.example.ui.theme.LocalFleearnColors
 import com.example.ui.user.*
 import com.example.ui.viewmodel.FleearnViewModel
+import kotlinx.coroutines.launch
 
 private enum class AuthRoute {
     HELLO,
@@ -72,11 +76,56 @@ fun FleearnAppRoot(
     var showAddAccountLogin by remember { mutableStateOf(false) }
     var addAccountStartUid by remember { mutableStateOf<String?>(null) }
     var openNotificationsDialog by remember { mutableStateOf(false) }
+    var showExitConfirmDialog by remember { mutableStateOf(false) }
+    var locationPromptedSession by rememberSaveable { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     val publisherNotificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
         viewModel.loadNotices()
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            UserLocationManager.hasLocationPermission(context)
+        if (granted && state.currentUser != null) {
+            coroutineScope.launch {
+                val captured = UserLocationManager.fetchCurrentLocation(context)
+                if (captured != null) {
+                    viewModel.syncUserLocation(
+                        latitude = captured.latitude,
+                        longitude = captured.longitude,
+                        address = captured.address
+                    )
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(state.currentUser?.uid) {
+        val user = state.currentUser ?: return@LaunchedEffect
+        if (UserLocationManager.hasLocationPermission(context)) {
+            val captured = UserLocationManager.fetchCurrentLocation(context)
+            if (captured != null) {
+                viewModel.syncUserLocation(
+                    latitude = captured.latitude,
+                    longitude = captured.longitude,
+                    address = captured.address
+                )
+            }
+        } else if (!locationPromptedSession && (user.role == UserRole.USER || user.role == UserRole.PUBLISHER)) {
+            locationPromptedSession = true
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
     }
 
     LaunchedEffect(state.currentUser?.uid, showAddAccountLogin) {
@@ -85,9 +134,16 @@ fun FleearnAppRoot(
         }
     }
 
+    val activeFontKey = if (state.isCurrentUserPremiumActive) {
+        state.preferences.customFontStyle
+    } else {
+        "Roboto"
+    }
+
     FleearnTheme(
         darkTheme = state.preferences.isDarkTheme,
-        graphicsMode = state.preferences.customGraphicsMode
+        graphicsMode = state.preferences.customGraphicsMode,
+        fontStyleKey = activeFontKey
     ) {
         ProvideFleearnLocale(language = state.language, currency = state.currency) {
             CompositionLocalProvider(LocalCompanyConfig provides state.companyConfig) {
@@ -104,7 +160,27 @@ fun FleearnAppRoot(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 560.dp)
+                        ) {
+                        BackHandler(
+                            enabled = !showExitConfirmDialog &&
+                                state.isInternetConnected &&
+                                state.activeNagorikCheckout == null &&
+                                webPortalUrl == null &&
+                                !openNotificationsDialog &&
+                                !state.isPreparingDeposit &&
+                                state.pendingTotpSetup == null &&
+                                state.verifiedWelcomeInfo == null
+                        ) {
+                            showExitConfirmDialog = true
+                        }
                         val currentUser = state.currentUser
                         val pubChat = activePublisherChat
                         when {
@@ -226,8 +302,10 @@ fun FleearnAppRoot(
                                         dashboard = state.adminDashboard,
                                         activeTotpInspector = state.activeTotpInspector,
                                         isLoading = state.isLoading,
+                                        isAdminRefreshing = state.isAdminRefreshing,
+                                        adminBusySection = state.adminBusySection,
                                         errorBanner = state.errorBanner,
-                                        onRefresh = viewModel::loadAdminDashboard,
+                                        onRefresh = { viewModel.loadAdminDashboard() },
                                         onReviewJob = viewModel::adminReviewJob,
                                         onReviewAd = viewModel::adminReviewAd,
                                         onReviewProduct = viewModel::adminReviewProduct,
@@ -383,6 +461,7 @@ fun FleearnAppRoot(
                                 .windowInsetsPadding(WindowInsets.statusBars)
                                 .padding(12.dp)
                         )
+                        }
                     }
                 }
 
@@ -460,6 +539,62 @@ fun FleearnAppRoot(
                             TextButton(onClick = viewModel::dismissAppUpdatePopup) {
                                 Text("Later")
                             }
+                        }
+                    )
+                }
+
+                if (state.isPreparingDeposit) {
+                    FleearnDepositPreparingDialog()
+                }
+
+                if (showExitConfirmDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showExitConfirmDialog = false },
+                        title = { Text("Exit App", fontWeight = FontWeight.Bold) },
+                        text = { Text("Are you sure you want to exit the app?") },
+                        confirmButton = {
+                            FleearnPrimaryButton(
+                                text = "Yes Exit",
+                                onClick = {
+                                    showExitConfirmDialog = false
+                                    (context as? Activity)?.finish()
+                                },
+                                testTag = "exit_app_confirm_btn"
+                            )
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { showExitConfirmDialog = false },
+                                modifier = Modifier.testTag("exit_app_cancel_btn")
+                            ) {
+                                Text("No")
+                            }
+                        }
+                    )
+                }
+
+                if (!state.isInternetConnected) {
+                    AlertDialog(
+                        onDismissRequest = {},
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Outlined.WifiOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        title = { Text("No Internet Connection", fontWeight = FontWeight.Bold) },
+                        text = {
+                            Text(
+                                "Your internet connection has been disconnected, please reconnect it otherwise the app will not be able to connect to the server."
+                            )
+                        },
+                        confirmButton = {
+                            FleearnPrimaryButton(
+                                text = "Retry Connection",
+                                onClick = viewModel::recheckInternetConnection,
+                                testTag = "offline_retry_btn"
+                            )
                         }
                     )
                 }
@@ -877,6 +1012,7 @@ private fun UserPanelRoot(
                         onSetLanguage = viewModel::setLanguage,
                         onSetCurrency = viewModel::setCurrency,
                         onSetPremiumCustomization = viewModel::setPremiumCustomization,
+                        onSetCustomFont = viewModel::setCustomFont,
                         onUpgradeToPremiumClick = {
                             settingsSubPage = SettingsSubPage.PLANS
                             selectedTab = "setting"

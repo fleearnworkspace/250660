@@ -73,6 +73,8 @@ class FleearnRepository(
     }
 
     private fun friendlyError(t: Throwable): String {
+        val offlineMsg =
+            "Your internet connection has been disconnected, please reconnect it otherwise the app will not be able to connect to the server."
         return when (t) {
             is retrofit2.HttpException -> {
                 val rawBody = runCatching { t.response()?.errorBody()?.string() }.getOrNull().orEmpty()
@@ -81,10 +83,18 @@ class FleearnRepository(
                         org.json.JSONObject(rawBody).optString("message").takeIf { it.isNotBlank() }
                     } else null
                 }.getOrNull()
+                val sanitizedParsed = parsedMsg?.let { msg ->
+                    if (msg.contains("cloudflare", ignoreCase = true) ||
+                        msg.contains("worker", ignoreCase = true)
+                    ) {
+                        "Unable to complete request on the server. Please try again."
+                    } else msg
+                }
                 when {
-                    !parsedMsg.isNullOrBlank() -> parsedMsg
-                    t.code() == 401 -> "Unauthorized client key or credentials (check FLEEARN_APP_CLIENT_KEY)"
-                    t.code() == 404 -> "Cloudflare Worker endpoint not found (Worker code not deployed yet)"
+                    !sanitizedParsed.isNullOrBlank() -> sanitizedParsed
+                    t.code() == 401 -> "Unauthorized client key or credentials"
+                    t.code() == 404 -> "Server service endpoint not found. Please try again shortly."
+                    t.code() >= 500 -> "Server is temporarily busy. Please try again shortly."
                     else -> "Server returned HTTP ${t.code()}"
                 }
             }
@@ -92,18 +102,33 @@ class FleearnRepository(
                 "Server data mismatch: ${t.localizedMessage ?: "unexpected response format"}"
             is com.squareup.moshi.JsonEncodingException,
             is java.io.EOFException ->
-                "Cloudflare Worker returned non-JSON response (check Worker deployment)"
+                "Server returned an invalid response. Please try again."
             is java.net.UnknownHostException,
-            is java.net.ConnectException ->
-                "Cannot reach Cloudflare server. Check internet connection."
-            else -> t.localizedMessage ?: "Network communication error"
+            is java.net.ConnectException,
+            is java.net.SocketTimeoutException,
+            is java.net.NoRouteToHostException,
+            is java.io.IOException -> offlineMsg
+            else -> {
+                val raw = t.localizedMessage.orEmpty()
+                if (raw.contains("cloudflare", ignoreCase = true) ||
+                    raw.contains("worker", ignoreCase = true) ||
+                    raw.contains("unable to resolve host", ignoreCase = true) ||
+                    raw.contains("failed to connect", ignoreCase = true) ||
+                    raw.contains("timeout", ignoreCase = true) ||
+                    raw.contains("network", ignoreCase = true)
+                ) {
+                    offlineMsg
+                } else {
+                    raw.ifBlank { "Network communication error" }
+                }
+            }
         }
     }
 
     private suspend inline fun <T> safeCall(crossinline block: suspend () -> ApiResponse<T>): RepoResult<T> {
         if (NetworkModule.isUsingPlaceholderBackend()) {
             return RepoResult.Error(
-                "Live Cloudflare backend URL is not configured."
+                "Live server URL is not configured."
             )
         }
         return withContext(Dispatchers.IO) {
@@ -137,6 +162,9 @@ class FleearnRepository(
     suspend fun setCurrency(code: String) = prefs.setCurrency(code)
     suspend fun setPremiumCustomization(icon: String, graphics: String) =
         prefs.setPremiumCustomization(icon, graphics)
+
+    suspend fun setCustomFontStyle(fontKey: String) =
+        prefs.setCustomFontStyle(fontKey)
 
     suspend fun addJoinedGroupId(groupId: String) = prefs.addJoinedGroupId(groupId)
     suspend fun removeJoinedGroupId(groupId: String) = prefs.removeJoinedGroupId(groupId)
@@ -463,6 +491,15 @@ class FleearnRepository(
         } else {
             safeCall { api.updateProfile(req) }
         }
+        if (res is RepoResult.Success) cacheProfile(res.data)
+        return res
+    }
+
+    suspend fun updateUserLocation(latitude: Double, longitude: Double, address: String): RepoResult<UserProfile> {
+        if (NetworkModule.isUsingPlaceholderBackend()) {
+            return RepoResult.Error("Location sync requires live backend.")
+        }
+        val res = safeCall { api.updateUserLocation(UpdateLocationRequest(latitude, longitude, address)) }
         if (res is RepoResult.Success) cacheProfile(res.data)
         return res
     }

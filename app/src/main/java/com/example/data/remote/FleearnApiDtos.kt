@@ -110,6 +110,13 @@ data class UpdateProfileRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class UpdateLocationRequest(
+    val latitude: Double,
+    val longitude: Double,
+    val address: String
+)
+
+@JsonClass(generateAdapter = true)
 data class UpdatePinRequest(
     val oldPin: String,
     val newPin: String

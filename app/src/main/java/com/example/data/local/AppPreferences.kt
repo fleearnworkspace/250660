@@ -32,6 +32,7 @@ data class UserAppPreferences(
     val showReadReceipts: Boolean = true,
     val customIconStyle: String = "Classic",
     val customGraphicsMode: String = "Obsidian",
+    val customFontStyle: String = "Roboto",
     val lastAdViewEpochMs: Long = 0L,
     val dailyInboxMessagesSent: Int = 0,
     val dailyInboxDateKey: String = "",
@@ -67,6 +68,7 @@ class AppPreferencesRepository(private val context: Context) {
         val SHOW_READ_RECEIPTS = booleanPreferencesKey("show_read_receipts")
         val CUSTOM_ICON = stringPreferencesKey("custom_icon_style")
         val CUSTOM_GRAPHICS = stringPreferencesKey("custom_graphics_mode")
+        val CUSTOM_FONT = stringPreferencesKey("custom_font_style")
         val LAST_AD_VIEW_MS = longPreferencesKey("last_ad_view_ms")
         val DAILY_MSG_SENT = intPreferencesKey("daily_msg_sent")
         val DAILY_MSG_DATE = stringPreferencesKey("daily_msg_date")
@@ -101,6 +103,7 @@ class AppPreferencesRepository(private val context: Context) {
             showReadReceipts = prefs[Keys.SHOW_READ_RECEIPTS] ?: true,
             customIconStyle = prefs[Keys.CUSTOM_ICON] ?: "Classic",
             customGraphicsMode = prefs[Keys.CUSTOM_GRAPHICS] ?: "Obsidian",
+            customFontStyle = prefs[Keys.CUSTOM_FONT] ?: "Roboto",
             lastAdViewEpochMs = prefs[Keys.LAST_AD_VIEW_MS] ?: 0L,
             dailyInboxMessagesSent = prefs[Keys.DAILY_MSG_SENT] ?: 0,
             dailyInboxDateKey = prefs[Keys.DAILY_MSG_DATE] ?: "",
@@ -204,6 +207,12 @@ class AppPreferencesRepository(private val context: Context) {
         context.fleearnDataStore.edit {
             it[Keys.CUSTOM_ICON] = iconStyle
             it[Keys.CUSTOM_GRAPHICS] = graphicsMode
+        }
+    }
+
+    suspend fun setCustomFontStyle(fontKey: String) {
+        context.fleearnDataStore.edit {
+            it[Keys.CUSTOM_FONT] = fontKey
         }
     }
 

@@ -16,9 +16,11 @@ import com.example.data.remote.SfuCallAnswerRequest
 import com.example.data.remote.SfuCallSessionInfo
 import com.example.data.remote.SfuRenegotiateRequest
 import com.example.data.remote.SfuTracksRequest
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,7 +70,10 @@ class CloudflareSfuManager(
     private val context: Context,
     private val apiService: FleearnApiService
 ) {
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val rtcExceptionHandler = CoroutineExceptionHandler { _, t ->
+        _callState.value = CallUiState.Error(t.localizedMessage ?: "Call session ended unexpectedly")
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + rtcExceptionHandler)
     private val _callState = MutableStateFlow<CallUiState>(CallUiState.Idle)
     val callState: StateFlow<CallUiState> = _callState.asStateFlow()
 

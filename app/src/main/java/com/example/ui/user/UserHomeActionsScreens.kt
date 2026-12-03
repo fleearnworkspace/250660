@@ -1,5 +1,6 @@
 package com.example.ui.user
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
@@ -11,8 +12,12 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
+import com.example.core.contacts.DeviceContactsLoader
+import com.example.core.contacts.DevicePhoneContact
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -75,8 +80,8 @@ import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.components.FleearnTrackedLabel
 import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.LocalFleearnFontFamily
 import com.example.ui.theme.ProfitGreen
 import kotlinx.coroutines.delay
 
@@ -167,7 +172,7 @@ fun SendMoneyScreen(
                         placeholder = "Recipient UID",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             letterSpacing = 1.sp
                         ),
                         modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
@@ -795,7 +800,7 @@ fun ReferralScreen(
         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
             FleearnTrackedLabel("YOUR REFERRAL CODE (UID)")
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text(myUid, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.headlineMedium, color = FleearnMagentaBright)
+                Text(myUid, fontFamily = LocalFleearnFontFamily.current, style = MaterialTheme.typography.headlineMedium, color = FleearnMagentaBright)
                 FleearnPrimaryButton("Copy", icon = Icons.Filled.ContentCopy, onClick = { clipboard.setText(AnnotatedString(myUid)) })
             }
             Spacer(Modifier.height(8.dp))
@@ -863,7 +868,7 @@ fun ReferralScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(member.name, fontWeight = FontWeight.Bold)
-                            Text("UID: ${member.uid} · Gen ${member.generation}", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodyMedium)
+                            Text("UID: ${member.uid} · Gen ${member.generation}", fontFamily = LocalFleearnFontFamily.current, style = MaterialTheme.typography.bodyMedium)
                         }
                         AssistChip(
                             onClick = {},
@@ -1022,7 +1027,7 @@ fun LeaderboardScreen(
                             }
                             Text(
                                 text = "UID: ${FleearnDomainEngine.maskUidLast4(e.uid)}",
-                                fontFamily = JetBrainsMonoFontFamily,
+                                fontFamily = LocalFleearnFontFamily.current,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1285,7 +1290,7 @@ fun TeamScreen(
                                 Text(m.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     text = "UID: ${FleearnDomainEngine.maskUidLast4(m.uid)} · Plan: ${m.activePlan}",
-                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFamily = LocalFleearnFontFamily.current,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1362,7 +1367,7 @@ fun TeamScreen(
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = "${team.memberCount} members • Leader: ${FleearnDomainEngine.maskUidLast4(team.leaderUid)}",
-                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFamily = LocalFleearnFontFamily.current,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1849,7 +1854,7 @@ private fun InAppAdBrowserDialog(
                                 Text(
                                     text = String.format(Locale.US, "%02d:%02d", remainingSec / 60, remainingSec % 60),
                                     color = FleearnMagentaBright,
-                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFamily = LocalFleearnFontFamily.current,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
@@ -2025,7 +2030,8 @@ fun SmmScreen(
             PlanRequiredGateBanner(planExpired = profile?.planExpired == true)
             Spacer(Modifier.height(10.dp))
         }
-        if (selectedPlatform == null) {
+        val activePlatform = selectedPlatform
+        if (activePlatform == null) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 118.dp),
@@ -2067,7 +2073,7 @@ fun SmmScreen(
                 }
             }
         } else {
-            val latestPlatform = platforms.firstOrNull { it.id == selectedPlatform!!.id } ?: selectedPlatform!!
+            val latestPlatform = platforms.firstOrNull { it.id == activePlatform.id } ?: activePlatform
             val fields = remember(latestPlatform.id) { latestPlatform.credentialFields.ifEmpty { listOf("Credential", "Password") } }
             val fieldValues = remember(latestPlatform.id, submitCounter) {
                 mutableStateMapOf<String, String>().apply {
@@ -2161,6 +2167,8 @@ fun MobileRechargeScreen(
     onBack: () -> Unit,
     onSubmitRecharge: (operator: String, number: String, amount: Double) -> Unit
 ) {
+    val context = LocalContext.current
+    val ext = LocalFleearnColors.current
     val currency = LocalAppCurrency.current
     val canWork = FleearnDomainEngine.canPerformWork(profile)
     var operator by remember { mutableStateOf(TelecomOperator.GRAMEENPHONE) }
@@ -2168,6 +2176,32 @@ fun MobileRechargeScreen(
     var amount by remember { mutableStateOf("") }
     var showManualNoticeDialog by remember { mutableStateOf(false) }
     val amountVal = amount.toDoubleOrNull() ?: 0.0
+
+    var hasContactsPermission by remember { mutableStateOf(DeviceContactsLoader.hasContactsPermission(context)) }
+    var contacts by remember { mutableStateOf<List<DevicePhoneContact>>(emptyList()) }
+    var isLoadingContacts by remember { mutableStateOf(false) }
+    var contactQuery by remember { mutableStateOf("") }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasContactsPermission = granted
+    }
+
+    LaunchedEffect(hasContactsPermission) {
+        if (hasContactsPermission) {
+            isLoadingContacts = true
+            contacts = DeviceContactsLoader.loadPhoneContacts(context)
+            isLoadingContacts = false
+        }
+    }
+
+    val filteredContacts = remember(contacts, contactQuery) {
+        val q = contactQuery.trim()
+        if (q.isEmpty()) contacts else contacts.filter {
+            it.name.contains(q, ignoreCase = true) || it.phoneNumber.contains(q)
+        }
+    }
 
     SubScreenScaffold(
         title = "Mobile Recharge",
@@ -2238,6 +2272,94 @@ fun MobileRechargeScreen(
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "recharge_submit_btn"
                 )
+            }
+
+            FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                FleearnTrackedLabel("PHONE CONTACTS")
+                if (!hasContactsPermission) {
+                    Text(
+                        text = "আপনার ফোনের কন্টাক্ট লিস্ট থেকে নম্বর সিলেক্ট করে দ্রুত রিচার্জ করতে Contacts পারমিশন দিন।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    FleearnPrimaryButton(
+                        text = "Select from Contacts",
+                        icon = Icons.Outlined.Contacts,
+                        onClick = { contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "recharge_allow_contacts_btn"
+                    )
+                } else {
+                    FleearnDarkInputField(
+                        value = contactQuery,
+                        onValueChange = { contactQuery = it },
+                        placeholder = "Search contact name or number...",
+                        testTag = "recharge_contact_search_input"
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    when {
+                        isLoadingContacts -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text("Loading phone contacts...", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        filteredContacts.isEmpty() -> {
+                            Text(
+                                text = "No contacts found.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        else -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                filteredContacts.take(40).forEach { contact ->
+                                    val detectedOp = DeviceContactsLoader.detectBangladeshiOperator(contact.phoneNumber)
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        border = BorderStroke(1.dp, ext.glassBorder),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                number = contact.phoneNumber
+                                                if (detectedOp != null) operator = detectedOp
+                                            }
+                                            .testTag("recharge_contact_${contact.phoneNumber}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(contact.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    contact.phoneNumber,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (detectedOp != null) {
+                                                Text(
+                                                    text = detectedOp.displayName,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = FleearnMagentaBright,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

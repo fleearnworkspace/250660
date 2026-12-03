@@ -71,12 +71,12 @@ import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.components.FleearnTopUserHeader
 import com.example.ui.components.FleearnTrackedLabel
 import com.example.ui.components.dashedRoundedBorder
+import com.example.ui.theme.AppFontOption
 import com.example.ui.theme.AppGraphicsTheme
 import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
-import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.LocalFleearnFontFamily
 import kotlinx.coroutines.delay
 
 enum class SettingsSubPage {
@@ -111,6 +111,7 @@ fun UserSettingsScreen(
     onSetLanguage: (String) -> Unit,
     onSetCurrency: (String) -> Unit,
     onSetPremiumCustomization: (icon: String, graphics: String) -> Unit,
+    onSetCustomFont: (String) -> Unit = {},
     onUpgradeToPremiumClick: () -> Unit = {},
     onOpenUrl: (String, String) -> Unit,
     onLogout: () -> Unit,
@@ -200,6 +201,7 @@ fun UserSettingsScreen(
                 onSetLanguage = onSetLanguage,
                 onSetCurrency = onSetCurrency,
                 onSetPremiumCustomization = onSetPremiumCustomization,
+                onSetCustomFont = onSetCustomFont,
                 onSetBgmSettings = onSetBgmSettings,
                 onSelectCallerTune = onSelectCallerTune,
                 onUpgradeToPremiumClick = {
@@ -250,7 +252,7 @@ fun UserSettingsScreen(
                         Text(profile?.name ?: "Member", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
                             profile?.uid ?: "0000000000",
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 13.sp
                         )
@@ -997,7 +999,7 @@ private fun PlansHubSubScreen(
                     ) {
                         Text(
                             text = active.displayName,
-                            fontFamily = SpaceGroteskFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -1083,7 +1085,7 @@ private fun PlansHubSubScreen(
                         ) {
                             Text(
                                 text = tier.displayName,
-                                fontFamily = SpaceGroteskFontFamily,
+                                fontFamily = LocalFleearnFontFamily.current,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -1108,7 +1110,7 @@ private fun PlansHubSubScreen(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = formatMoney(tier.lifetimePriceBdt, currency),
-                            fontFamily = SpaceGroteskFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontSize = 26.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -1306,7 +1308,7 @@ private fun TransactionHistorySubScreen(
                         Text(
                             text = "${if (tx.isCredit) "+" else "-"}${formatMoney(tx.amountBdt, currency)}",
                             color = if (tx.isCredit) ext.profitGreen else MaterialTheme.colorScheme.error,
-                            fontFamily = SpaceGroteskFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp
                         )
@@ -1327,6 +1329,7 @@ private fun AccessibilitySubScreen(
     onSetLanguage: (String) -> Unit,
     onSetCurrency: (String) -> Unit,
     onSetPremiumCustomization: (String, String) -> Unit,
+    onSetCustomFont: (String) -> Unit,
     onSetBgmSettings: (Boolean, AudioTrackItem?) -> Unit,
     onSelectCallerTune: (AudioTrackItem?) -> Unit,
     onUpgradeToPremiumClick: () -> Unit = {}
@@ -1350,7 +1353,7 @@ private fun AccessibilitySubScreen(
     ) {
         FleearnBackHeader(
             title = strings.accessibilityTitle,
-            subtitle = "Theme, language, currency",
+            subtitle = "Theme, language, currency & fonts",
             onBack = onBack
         )
 
@@ -1905,6 +1908,228 @@ private fun AccessibilitySubScreen(
                 }
             }
         }
+
+        // Custom Font (Roboto Default + 5 English + 5 Bangla + Device Font — Premium Gated)
+        val activeFontOption = remember(preferences.customFontStyle, isPremium) {
+            if (isPremium) AppFontOption.fromKey(preferences.customFontStyle) else AppFontOption.ROBOTO
+        }
+        val defaultAndSystemFonts = remember {
+            listOf(AppFontOption.ROBOTO, AppFontOption.DEVICE)
+        }
+        val englishFonts = remember {
+            AppFontOption.entries.filter { it.category == "ENGLISH" }
+        }
+        val banglaFonts = remember {
+            AppFontOption.entries.filter { it.category == "BANGLA" }
+        }
+
+        FleearnLuxuryCard(
+            cornerRadius = 22.dp,
+            contentPadding = PaddingValues(18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .testTag("settings_custom_font_card")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    FleearnTrackedLabel("CUSTOM FONT")
+                    Text(
+                        text = if (isPremium) {
+                            "Active: ${activeFontOption.label} · 5 English, 5 Bangla & Device Font unlocked"
+                        } else {
+                            "Roboto runs by default · Premium unlocks 10 Bangla/English & Device fonts"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isPremium) ext.profitGreen.copy(alpha = 0.16f) else ext.softAccentBg,
+                    border = BorderStroke(1.dp, if (isPremium) ext.profitGreen.copy(alpha = 0.4f) else FleearnMagenta.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = when {
+                            isPremium -> "UNLOCKED"
+                            profile?.activePlan == PlanTier.PREMIUM && isExpired -> "EXPIRED"
+                            else -> "PREMIUM"
+                        },
+                        color = if (isPremium) ext.profitGreen else FleearnMagentaBright,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Default & Device",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                defaultAndSystemFonts.forEach { fontOpt ->
+                    FontChoiceChipCard(
+                        option = fontOpt,
+                        isSelected = activeFontOption == fontOpt,
+                        isLocked = fontOpt.premiumOnly && !isPremium,
+                        onClick = {
+                            if (fontOpt.premiumOnly && !isPremium) {
+                                onUpgradeToPremiumClick()
+                            } else {
+                                onSetCustomFont(fontOpt.key)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "English Fonts (5)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                englishFonts.forEach { fontOpt ->
+                    FontChoiceChipCard(
+                        option = fontOpt,
+                        isSelected = activeFontOption == fontOpt,
+                        isLocked = fontOpt.premiumOnly && !isPremium,
+                        onClick = {
+                            if (fontOpt.premiumOnly && !isPremium) {
+                                onUpgradeToPremiumClick()
+                            } else {
+                                onSetCustomFont(fontOpt.key)
+                            }
+                        },
+                        modifier = Modifier.width(126.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Bangla Fonts (5)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                banglaFonts.forEach { fontOpt ->
+                    FontChoiceChipCard(
+                        option = fontOpt,
+                        isSelected = activeFontOption == fontOpt,
+                        isLocked = fontOpt.premiumOnly && !isPremium,
+                        onClick = {
+                            if (fontOpt.premiumOnly && !isPremium) {
+                                onUpgradeToPremiumClick()
+                            } else {
+                                onSetCustomFont(fontOpt.key)
+                            }
+                        },
+                        modifier = Modifier.width(134.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FontChoiceChipCard(
+    option: AppFontOption,
+    isSelected: Boolean,
+    isLocked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalFleearnColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (isSelected) ext.softAccentBg else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = if (isSelected) FleearnMagentaBright else ext.glassBorder
+        ),
+        modifier = modifier
+            .heightIn(min = 78.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("font_option_${option.key.lowercase().replace(" ", "_")}")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = option.sampleText,
+                    fontFamily = option.fontFamily,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isSelected) FleearnMagentaBright else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(4.dp))
+                when {
+                    isSelected -> Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = "Selected Font",
+                        tint = FleearnMagentaBright,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    isLocked -> Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = "Premium Locked",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = option.label,
+                fontFamily = option.fontFamily,
+                fontSize = 11.5.sp,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                color = if (isSelected) FleearnMagentaBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -2242,7 +2467,7 @@ private fun UserTwoFactorDialog(
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text("SETUP KEY", style = MaterialTheme.typography.labelSmall, color = FleearnMagentaBright)
-                            Text(secretBase32, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(secretBase32, fontFamily = LocalFleearnFontFamily.current, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(

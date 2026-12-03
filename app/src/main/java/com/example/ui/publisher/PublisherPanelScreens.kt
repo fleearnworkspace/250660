@@ -49,7 +49,7 @@ import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
 import com.example.ui.theme.FleearnMagentaDark
 import com.example.ui.theme.LocalFleearnColors
-import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.LocalFleearnFontFamily
 import com.example.ui.user.CreateMicroJobDialog
 import com.example.ui.user.NoticeScreen
 import com.example.ui.user.WithdrawScreen
@@ -364,7 +364,7 @@ private fun PublisherDashboardTab(
                         Text(
                             formatMoney(profile?.balanceBdt ?: 0.0, currency),
                             color = Color.White,
-                            fontFamily = SpaceGroteskFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontSize = 26.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -445,9 +445,9 @@ private fun PublisherDashboardTab(
                 activeListModal = null
             },
             title = {
+                val focusedJobTitle = selectedJobForSubmissions?.title
                 val heading = when {
-                    modal == "submissions" && selectedJobForSubmissions != null ->
-                        selectedJobForSubmissions!!.title
+                    modal == "submissions" && focusedJobTitle != null -> focusedJobTitle
                     modal == "submissions" -> "MY JOBS & SUBMISSIONS"
                     else -> modal.uppercase()
                 }

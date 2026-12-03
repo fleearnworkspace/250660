@@ -55,8 +55,8 @@ import com.example.ui.components.FleearnTrackedLabel
 import com.example.ui.components.dashedRoundedBorder
 import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.LocalFleearnFontFamily
 import kotlinx.coroutines.delay
 
 @Composable
@@ -790,7 +790,7 @@ fun SignUpWizardScreen(
                                         FleearnTrackedLabel("SETUP KEY (BASE32)")
                                         Text(
                                             text = totpSecret,
-                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontFamily = LocalFleearnFontFamily.current,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp
                                         )
@@ -849,7 +849,7 @@ fun SignUpWizardScreen(
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 textAlign = TextAlign.Center,
                                 textStyle = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFamily = LocalFleearnFontFamily.current,
                                     letterSpacing = 4.sp
                                 ),
                                 testTag = "signup_2fa_code_input"
@@ -991,7 +991,7 @@ fun SignUpWizardScreen(
                             Text(
                                 text = generatedUid,
                                 style = MaterialTheme.typography.displayMedium.copy(
-                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFamily = LocalFleearnFontFamily.current,
                                     color = FleearnMagentaBright,
                                     letterSpacing = 2.sp
                                 ),

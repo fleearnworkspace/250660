@@ -43,8 +43,8 @@ import com.example.domain.model.UserProfile
 import com.example.ui.components.*
 import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.LocalFleearnFontFamily
 
 @Composable
 fun UserResellingScreen(
@@ -286,6 +286,7 @@ fun UserResellingScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(IntrinsicSize.Max)
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -293,7 +294,9 @@ fun UserResellingScreen(
                         val isFav = product.id in favoriteIds
                         FleearnLuxuryCard(
                             onClick = { detailProduct = product },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
                         ) {
                             Box {
                                 AsyncImage(
@@ -315,9 +318,27 @@ fun UserResellingScreen(
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(product.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Code: ${product.productCode} · ${product.regionType}", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.labelSmall)
-                            Text("Admin: ${formatMoney(product.adminPriceBdt, currency)}", style = MaterialTheme.typography.bodyMedium)
-                            Text("Resell: ${formatMoney(product.resellPriceBdt, currency)}", color = ext.profitGreen, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Code: ${product.productCode} · ${product.regionType}",
+                                fontFamily = LocalFleearnFontFamily.current,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Admin: ${formatMoney(product.adminPriceBdt, currency)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Resell: ${formatMoney(product.resellPriceBdt, currency)}",
+                                color = ext.profitGreen,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.weight(1f))
                             Spacer(Modifier.height(8.dp))
                             FleearnPrimaryButton(
                                 text = strings.learnMoreLabel,

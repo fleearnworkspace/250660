@@ -197,7 +197,7 @@ fun FleearnLuxuryCard(
         tonalElevation = 0.dp,
         border = BorderStroke(1.dp, borderColor ?: ext.glassBorder)
     ) {
-        Column(modifier = Modifier.padding(contentPadding), content = content)
+        Column(modifier = Modifier.fillMaxWidth().padding(contentPadding), content = content)
     }
 }
 
@@ -507,7 +507,7 @@ fun FleearnTopUserHeader(
                 Text(
                     text = profile?.uid ?: "0000000000",
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFamily = LocalFleearnFontFamily.current,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 11.5.sp
                     )
@@ -970,6 +970,44 @@ fun DepositScreen(
     }
 }
 
+@Composable
+fun FleearnDepositPreparingDialog() {
+    val ext = LocalFleearnColors.current
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, ext.glassBorder),
+            tonalElevation = 8.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 28.dp, vertical = 24.dp)
+                    .widthIn(min = 220.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                CircularProgressIndicator(color = FleearnMagenta)
+                Text(
+                    text = "Loading deposit page...",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "অনুগ্রহ করে অপেক্ষা করুন, পেমেন্ট গেটওয়ে ব্যাকগ্রাউন্ডে লোড হচ্ছে।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun InAppWebPortalDialog(
@@ -980,6 +1018,7 @@ fun InAppWebPortalDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val ext = LocalFleearnColors.current
     fun extractTxnId(rawUrl: String): String? {
         val normalized = if (rawUrl.indexOf('?') != -1) {
             val first = rawUrl.indexOf('?')
@@ -1010,6 +1049,15 @@ fun InAppWebPortalDialog(
     var rendererCrashed by remember(url) { mutableStateOf(false) }
     var crashRetryCount by remember(url) { mutableIntStateOf(0) }
     var webReloadKey by remember(url) { mutableIntStateOf(0) }
+    var isWebPageLoaded by remember(url, webReloadKey) { mutableStateOf(checkoutRef == null) }
+
+    LaunchedEffect(url, webReloadKey) {
+        if (checkoutRef != null && !isWebPageLoaded) {
+            kotlinx.coroutines.delay(12000L)
+            isWebPageLoaded = true
+        }
+    }
+
     val useSoftwareLayer = remember(crashRetryCount) {
         crashRetryCount > 0 ||
             Build.FINGERPRINT.contains("generic", ignoreCase = true) ||
@@ -1066,16 +1114,6 @@ fun InAppWebPortalDialog(
                         }
                     },
                     actions = {
-                        if (checkoutRef != null) {
-                            TextButton(onClick = {
-                                if (!hasCompleted) {
-                                    hasCompleted = true
-                                    onPaymentCompleted(checkoutRef.transactionRef, capturedTxnId)
-                                }
-                            }) {
-                                Text("Verify Payment", color = FleearnMagenta, fontWeight = FontWeight.Bold)
-                            }
-                        }
                         Box {
                             IconButton(
                                 onClick = { showMenu = true },
@@ -1153,101 +1191,143 @@ fun InAppWebPortalDialog(
                     }
                 }
             } else {
-                key(url, webReloadKey) {
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                if (useSoftwareLayer) {
-                                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                                }
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): Boolean {
-                                        val nextUrl = request?.url?.toString().orEmpty()
-                                        val wasCompleted = hasCompleted
-                                        inspectUrl(nextUrl)
-                                        if (checkoutRef != null && !wasCompleted && hasCompleted) {
-                                            return true
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(inner)
+                ) {
+                    key(url, webReloadKey) {
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    if (useSoftwareLayer) {
+                                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                                    }
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.useWideViewPort = true
+                                    settings.loadWithOverviewMode = true
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                                    }
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val nextUrl = request?.url?.toString().orEmpty()
+                                            val wasCompleted = hasCompleted
+                                            inspectUrl(nextUrl)
+                                            if (checkoutRef != null && !wasCompleted && hasCompleted) {
+                                                return true
+                                            }
+                                            val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                            if (scheme.isNotEmpty() && scheme !in setOf("http", "https", "about", "data", "blob", "nagorik-preview")) {
+                                                runCatching {
+                                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, nextUrl.toUri()))
+                                                }
+                                                return true
+                                            }
+                                            return false
                                         }
-                                        val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                        if (scheme.isNotEmpty() && scheme !in setOf("http", "https", "about", "data", "blob", "nagorik-preview")) {
+
+                                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                            super.onPageStarted(view, url, favicon)
+                                            if (!url.isNullOrBlank()) inspectUrl(url)
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            super.onPageFinished(view, url)
+                                            isWebPageLoaded = true
+                                            if (!url.isNullOrBlank()) inspectUrl(url)
+                                        }
+
+                                        override fun onRenderProcessGone(
+                                            view: WebView?,
+                                            detail: RenderProcessGoneDetail?
+                                        ): Boolean {
                                             runCatching {
-                                                ctx.startActivity(Intent(Intent.ACTION_VIEW, nextUrl.toUri()))
+                                                view?.tag = "RENDERER_GONE"
+                                                view?.webViewClient = WebViewClient()
+                                                (view?.parent as? ViewGroup)?.removeView(view)
+                                                view?.destroy()
+                                            }
+                                            if (crashRetryCount < 1) {
+                                                crashRetryCount += 1
+                                                webReloadKey += 1
+                                            } else {
+                                                rendererCrashed = true
                                             }
                                             return true
                                         }
-                                        return false
                                     }
-
-                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        super.onPageStarted(view, url, favicon)
-                                        if (!url.isNullOrBlank()) inspectUrl(url)
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        super.onPageFinished(view, url)
-                                        if (!url.isNullOrBlank()) inspectUrl(url)
-                                    }
-
-                                    override fun onRenderProcessGone(
-                                        view: WebView?,
-                                        detail: RenderProcessGoneDetail?
-                                    ): Boolean {
-                                        runCatching {
-                                            view?.tag = "RENDERER_GONE"
-                                            view?.webViewClient = WebViewClient()
-                                            (view?.parent as? ViewGroup)?.removeView(view)
-                                            view?.destroy()
-                                        }
-                                        if (crashRetryCount < 1) {
-                                            crashRetryCount += 1
-                                            webReloadKey += 1
-                                        } else {
-                                            rendererCrashed = true
-                                        }
-                                        return true
+                                    if (url.startsWith("nagorik-preview://") && checkoutRef != null) {
+                                        val parsedName = url.toUri().getQueryParameter("name")?.takeIf { it.isNotBlank() } ?: "Fleearn Member"
+                                        val html = com.example.data.remote.NagorikPayGateway.buildPreviewCheckoutHtml(
+                                            transactionRef = checkoutRef.transactionRef,
+                                            amountBdt = checkoutRef.amountBdt,
+                                            userName = parsedName
+                                        )
+                                        loadDataWithBaseURL("https://fleearn.site/", html, "text/html", "UTF-8", null)
+                                    } else if (url.isNotBlank()) {
+                                        runCatching { loadUrl(url) }
                                     }
                                 }
-                                if (url.startsWith("nagorik-preview://") && checkoutRef != null) {
-                                    val parsedName = url.toUri().getQueryParameter("name")?.takeIf { it.isNotBlank() } ?: "Fleearn Member"
-                                    val html = com.example.data.remote.NagorikPayGateway.buildPreviewCheckoutHtml(
-                                        transactionRef = checkoutRef.transactionRef,
-                                        amountBdt = checkoutRef.amountBdt,
-                                        userName = parsedName
+                            },
+                            onRelease = { webView ->
+                                if (webView.tag == "RENDERER_GONE") return@AndroidView
+                                runCatching {
+                                    webView.webViewClient = WebViewClient()
+                                    webView.stopLoading()
+                                    webView.loadUrl("about:blank")
+                                    webView.clearHistory()
+                                    webView.onPause()
+                                    webView.removeAllViews()
+                                    (webView.parent as? ViewGroup)?.removeView(webView)
+                                    webView.destroy()
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    if (checkoutRef != null && !isWebPageLoaded) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, ext.glassBorder),
+                                tonalElevation = 8.dp,
+                                modifier = Modifier.padding(horizontal = 24.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    CircularProgressIndicator(color = FleearnMagenta)
+                                    Text(
+                                        text = "Loading deposit page...",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center
                                     )
-                                    loadDataWithBaseURL("https://fleearn.site/", html, "text/html", "UTF-8", null)
-                                } else if (url.isNotBlank()) {
-                                    runCatching { loadUrl(url) }
+                                    Text(
+                                        text = "ডিপোজিট পেজ ব্যাকগ্রাউন্ডে লোড হচ্ছে, সম্পন্ন হলেই ওপেন হবে।",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
                             }
-                        },
-                        onRelease = { webView ->
-                            if (webView.tag == "RENDERER_GONE") return@AndroidView
-                            runCatching {
-                                webView.webViewClient = WebViewClient()
-                                webView.stopLoading()
-                                webView.loadUrl("about:blank")
-                                webView.clearHistory()
-                                webView.onPause()
-                                webView.removeAllViews()
-                                (webView.parent as? ViewGroup)?.removeView(webView)
-                                webView.destroy()
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(inner)
-                    )
+                        }
+                    }
                 }
             }
         }

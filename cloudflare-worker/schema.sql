@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS users (
   e2e_public_key TEXT,
   caller_tune_url TEXT,
   plan_activated_verified INTEGER NOT NULL DEFAULT 0,
+  latitude REAL,
+  longitude REAL,
+  location_address TEXT,
+  location_updated_at_iso TEXT,
   created_at_iso TEXT NOT NULL
 );
 

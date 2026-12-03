@@ -42,8 +42,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.LocalFleearnFontFamily
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -186,7 +186,7 @@ fun FleearnPinInputField(
                     } else {
                         Text(
                             text = maskedDisplay,
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 6.sp,

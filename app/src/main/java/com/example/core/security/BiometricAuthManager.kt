@@ -28,12 +28,17 @@ object BiometricAuthManager {
             BiometricManager.Authenticators.BIOMETRIC_WEAK
 
     fun isAvailable(context: Context): Boolean {
-        val status = BiometricManager.from(context).canAuthenticate(AUTHENTICATORS)
+        val status = runCatching {
+            BiometricManager.from(context).canAuthenticate(AUTHENTICATORS)
+        }.getOrDefault(BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED)
         return status == BiometricManager.BIOMETRIC_SUCCESS
     }
 
     fun availabilityMessage(context: Context): String? {
-        return when (BiometricManager.from(context).canAuthenticate(AUTHENTICATORS)) {
+        val status = runCatching {
+            BiometricManager.from(context).canAuthenticate(AUTHENTICATORS)
+        }.getOrDefault(BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED)
+        return when (status) {
             BiometricManager.BIOMETRIC_SUCCESS -> null
             BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ->
                 "এই ডিভাইসে ফিঙ্গারপ্রিন্ট/বায়োমেট্রিক হার্ডওয়্যার নেই।"
@@ -148,14 +153,18 @@ object BiometricAuthManager {
             }
         )
 
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .setAllowedAuthenticators(AUTHENTICATORS)
-            .setNegativeButtonText(negativeButtonText)
-            .setConfirmationRequired(false)
-            .build()
+        runCatching {
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setAllowedAuthenticators(AUTHENTICATORS)
+                .setNegativeButtonText(negativeButtonText)
+                .setConfirmationRequired(false)
+                .build()
 
-        prompt.authenticate(promptInfo)
+            prompt.authenticate(promptInfo)
+        }.onFailure {
+            onError("বায়োমেট্রিক লগইন এই ডিভাইসে চালু করা যায়নি।")
+        }
     }
 }

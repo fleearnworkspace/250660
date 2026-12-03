@@ -63,10 +63,9 @@ import com.example.ui.components.brandGradientBackground
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.LocalFleearnFontFamily
 import com.example.ui.theme.ProfitGreen
-import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.WarningAmber
 import com.example.ui.viewmodel.PendingTotpLoginState
 import com.example.ui.viewmodel.ServerConnectionState
@@ -222,7 +221,7 @@ fun HelloWelcomeScreen(
 
                 Text(
                     text = strings.appName,
-                    fontFamily = SpaceGroteskFontFamily,
+                    fontFamily = LocalFleearnFontFamily.current,
                     fontSize = 34.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -438,7 +437,7 @@ private fun SignUpRoleModal(
 
                     Text(
                         text = "Sign up as",
-                        fontFamily = SpaceGroteskFontFamily,
+                        fontFamily = LocalFleearnFontFamily.current,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -767,7 +766,7 @@ fun LoginScreen(
                     placeholder = "10-digit UID",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     textStyle = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFamily = LocalFleearnFontFamily.current,
                         fontSize = 17.sp
                     ),
                     modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
@@ -793,7 +792,7 @@ fun LoginScreen(
                         placeholder = "6-digit 2FA code",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         textStyle = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontSize = 17.sp,
                             letterSpacing = 4.sp
                         ),
@@ -1140,7 +1139,7 @@ private fun ClaimSuperAdminDialog(
         title = {
             Text(
                 text = "Set Super Admin PIN",
-                fontFamily = SpaceGroteskFontFamily,
+                fontFamily = LocalFleearnFontFamily.current,
                 fontWeight = FontWeight.Bold
             )
         },

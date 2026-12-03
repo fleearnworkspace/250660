@@ -38,7 +38,7 @@ import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
 import com.example.ui.theme.LocalFleearnColors
-import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.LocalFleearnFontFamily
 import kotlinx.coroutines.delay
 
 @Composable
@@ -142,7 +142,7 @@ fun QuizJobScreen(
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = "প্ল্যান অ্যাক্টিভেশন প্রয়োজন",
-                            fontFamily = SpaceGroteskFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontSize = 19.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
@@ -241,7 +241,7 @@ fun QuizJobScreen(
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 text = "Quiz Session Locked",
-                                fontFamily = SpaceGroteskFontFamily,
+                                fontFamily = LocalFleearnFontFamily.current,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
@@ -298,7 +298,7 @@ fun QuizJobScreen(
                             Spacer(Modifier.height(12.dp))
                             Text(
                                 text = "5 / 5 Correct! Reward Credited",
-                                fontFamily = SpaceGroteskFontFamily,
+                                fontFamily = LocalFleearnFontFamily.current,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = ext.profitGreen
@@ -385,7 +385,7 @@ fun QuizJobScreen(
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = currentQuestion.question,
-                            fontFamily = SpaceGroteskFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             lineHeight = 24.sp

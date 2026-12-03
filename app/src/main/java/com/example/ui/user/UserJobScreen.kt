@@ -304,13 +304,16 @@ fun UserJobScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(IntrinsicSize.Max)
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     pair.forEach { job ->
                         FleearnLuxuryCard(
                             onClick = { activeJobToSubmit = job },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
                         ) {
                             AsyncImage(
                                 model = job.thumbnails.firstOrNull(),
@@ -319,10 +322,18 @@ fun UserJobScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(92.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(job.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(job.categoryName, style = MaterialTheme.typography.labelSmall, color = ext.goldAccent)
+                            Text(
+                                text = job.categoryName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.goldAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.weight(1f))
                             Spacer(Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -333,13 +344,20 @@ fun UserJobScreen(
                                     text = formatMoney(job.pricePerSlotBdt, currency),
                                     color = ext.profitGreen,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = "${job.remainingSlots}/${job.totalSlots}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -423,8 +441,8 @@ private fun JobTopBox(label: String, icon: ImageVector, onClick: () -> Unit, mod
             Text(
                 label,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 11.sp,
-                lineHeight = 13.5.sp,
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 maxLines = 2,

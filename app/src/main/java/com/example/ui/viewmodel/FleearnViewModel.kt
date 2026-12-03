@@ -6,9 +6,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.core.audio.AudioPlayerManager
+import com.example.core.crypto.E2ECryptoManager
 import com.example.core.launcher.AppIconSwitcher
 import com.example.core.localization.AppCurrency
 import com.example.core.localization.AppLanguage
+import com.example.core.network.NetworkConnectivityObserver
 import com.example.core.rtc.CloudflareSfuManager
 import com.example.core.security.BiometricAuthManager
 import com.example.data.local.*
@@ -22,6 +24,7 @@ import com.example.domain.logic.FleearnDomainEngine
 import com.example.domain.logic.QuizBank
 import com.example.domain.logic.QuizQuestion
 import com.example.domain.model.*
+import com.example.ui.theme.AppFontOption
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -105,7 +108,11 @@ data class FleearnUiState(
     val publisherChats: List<PublisherChatThreadSummary> = emptyList(),
     val savedAccounts: List<SavedAccountEntry> = emptyList(),
     val userPostedJobs: UserPostedJobsResponse? = null,
-    val lastQuizAttemptAtMs: Long = 0L
+    val lastQuizAttemptAtMs: Long = 0L,
+    val isInternetConnected: Boolean = true,
+    val isPreparingDeposit: Boolean = false,
+    val adminBusySection: String? = null,
+    val isAdminRefreshing: Boolean = false
 ) {
     val language: AppLanguage get() = AppLanguage.fromCode(preferences.languageCode)
     val currency: AppCurrency get() = AppCurrency.fromCode(preferences.currencyCode)
@@ -127,8 +134,11 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         prefs = prefsRepo
     )
     val sfuManager = CloudflareSfuManager(application, NetworkModule.apiService)
+    private val connectivityObserver = NetworkConnectivityObserver(application)
 
-    private val _uiState = MutableStateFlow(FleearnUiState())
+    private val _uiState = MutableStateFlow(
+        FleearnUiState(isInternetConnected = connectivityObserver.isConnected.value)
+    )
     val uiState: StateFlow<FleearnUiState> = _uiState.asStateFlow()
 
     @Volatile
@@ -155,7 +165,22 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     )
 
     init {
+        E2ECryptoManager.init(application)
         viewModelScope.launch {
+            var wasConnected = connectivityObserver.isConnected.value
+            connectivityObserver.isConnected.collect { connected ->
+                _uiState.update { it.copy(isInternetConnected = connected) }
+                if (!wasConnected && connected) {
+                    checkServerConnection()
+                    if (_uiState.value.currentUser != null) {
+                        refreshSessionData()
+                    }
+                }
+                wasConnected = connected
+            }
+        }
+        viewModelScope.launch {
+            var lastBootstrappedSessionKey: String? = null
             repository.preferencesFlow.collect { prefs ->
                 NetworkModule.currentBearerToken = prefs.authToken
                 val cachedUser = if (!prefs.authToken.isNullOrBlank() && _uiState.value.currentUser == null) {
@@ -184,16 +209,50 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     syncQuizState(withUser)
                 }
                 syncBgmForCurrentState()
-                if (!prefs.authToken.isNullOrBlank()) {
+                val sessionKey = if (prefs.authToken.isNullOrBlank()) {
+                    null
+                } else {
+                    "${prefs.authToken}|${prefs.activeUid.orEmpty()}"
+                }
+                if (sessionKey != null && sessionKey != lastBootstrappedSessionKey) {
+                    lastBootstrappedSessionKey = sessionKey
                     if (cachedUser != null) {
-                        refreshRoleWorkspace(cachedUser.role)
+                        refreshRoleWorkspace(cachedUser.role, fetchHomeFeedInUserFeeds = false)
                     }
                     refreshSessionData()
+                } else if (sessionKey == null) {
+                    lastBootstrappedSessionKey = null
                 }
             }
         }
         checkServerConnection()
         startLiveSyncLoop()
+    }
+
+    override fun onCleared() {
+        connectivityObserver.release()
+        super.onCleared()
+    }
+
+    fun recheckInternetConnection() {
+        val online = connectivityObserver.refreshNow()
+        _uiState.update { it.copy(isInternetConnected = online) }
+        if (online) {
+            checkServerConnection()
+            if (_uiState.value.currentUser != null) {
+                refreshSessionData()
+            }
+        }
+    }
+
+    fun syncUserLocation(latitude: Double, longitude: Double, address: String) {
+        if (_uiState.value.currentUser == null) return
+        viewModelScope.launch {
+            val res = repository.updateUserLocation(latitude, longitude, address)
+            if (res is RepoResult.Success) {
+                _uiState.update { it.copy(currentUser = res.data) }
+            }
+        }
     }
 
     private fun syncBgmForCurrentState() {
@@ -220,60 +279,67 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             while (true) {
                 kotlinx.coroutines.delay(8000L)
                 val user = _uiState.value.currentUser ?: continue
+                if (!_uiState.value.isInternetConnected) continue
                 if (NetworkModule.isUsingPlaceholderBackend()) continue
 
-                val home = repository.fetchHomeFeed()
-                if (home is RepoResult.Success) {
-                    val triggerPopup = maybeTriggerUpdatePopup(home.data.appUpdatePopup, _uiState.value.preferences)
-                    _uiState.update {
-                        syncQuizState(
-                            it.copy(
-                                currentUser = home.data.profile,
-                                homeBanners = home.data.homeBanners,
-                                targetProgress = home.data.targetProgress,
-                                companyConfig = home.data.companyConfig,
-                                ratesConfig = home.data.ratesConfig,
-                                lastQuizAttemptAtMs = home.data.lastQuizAttemptAtMs,
-                                unreadNotificationCount = home.data.unreadNotificationCount,
-                                withdrawBanks = home.data.withdrawBanks,
-                                appUpdatePopup = home.data.appUpdatePopup,
-                                showUpdatePopupDialog = it.showUpdatePopupDialog || triggerPopup
-                            )
-                        )
-                    }
-                    syncBgmForCurrentState()
-                    checkAndEnforceMaintenance(home.data.profile, home.data.ratesConfig)
-                }
-                if (user.role == UserRole.USER) {
-                    repository.pollAndDecryptMessages()
-                    if (sfuManager.callState.value is com.example.core.rtc.CallUiState.Idle) {
-                        val incomingP2p = repository.pollIncomingP2pCall()
+                try {
+                    val home = repository.fetchHomeFeed()
+                    if (home is RepoResult.Success) {
+                        val triggerPopup = maybeTriggerUpdatePopup(home.data.appUpdatePopup, _uiState.value.preferences)
                         _uiState.update {
-                            it.copy(incomingP2pCall = incomingP2p, incomingSfuCall = null)
-                        }
-                    }
-                } else if (user.role == UserRole.PUBLISHER) {
-                    val pub = repository.fetchPublisherDashboard()
-                    if (pub is RepoResult.Success) {
-                        _uiState.update { it.copy(publisherDashboard = pub.data, currentUser = pub.data.profile) }
-                    }
-                    if (sfuManager.callState.value is com.example.core.rtc.CallUiState.Idle) {
-                        val incomingP2p = repository.pollIncomingP2pCall()
-                        _uiState.update { it.copy(incomingP2pCall = incomingP2p, incomingSfuCall = null) }
-                    }
-                } else {
-                    val adm = repository.fetchAdminDashboard()
-                    if (adm is RepoResult.Success) {
-                        _uiState.update {
-                            it.copy(
-                                adminDashboard = adm.data,
-                                companyConfig = adm.data.companyConfig,
-                                ratesConfig = adm.data.ratesConfig,
-                                withdrawBanks = adm.data.withdrawBanks,
-                                appUpdatePopup = adm.data.appUpdatePopup
+                            syncQuizState(
+                                it.copy(
+                                    currentUser = home.data.profile,
+                                    homeBanners = home.data.homeBanners,
+                                    targetProgress = home.data.targetProgress,
+                                    companyConfig = home.data.companyConfig,
+                                    ratesConfig = home.data.ratesConfig,
+                                    lastQuizAttemptAtMs = home.data.lastQuizAttemptAtMs,
+                                    unreadNotificationCount = home.data.unreadNotificationCount,
+                                    withdrawBanks = home.data.withdrawBanks,
+                                    appUpdatePopup = home.data.appUpdatePopup,
+                                    showUpdatePopupDialog = it.showUpdatePopupDialog || triggerPopup
+                                )
                             )
                         }
+                        syncBgmForCurrentState()
+                        checkAndEnforceMaintenance(home.data.profile, home.data.ratesConfig)
                     }
+                    if (user.role == UserRole.USER) {
+                        repository.pollAndDecryptMessages()
+                        if (sfuManager.callState.value is com.example.core.rtc.CallUiState.Idle) {
+                            val incomingP2p = repository.pollIncomingP2pCall()
+                            _uiState.update {
+                                it.copy(incomingP2pCall = incomingP2p, incomingSfuCall = null)
+                            }
+                        }
+                    } else if (user.role == UserRole.PUBLISHER) {
+                        val pub = repository.fetchPublisherDashboard()
+                        if (pub is RepoResult.Success) {
+                            _uiState.update { it.copy(publisherDashboard = pub.data, currentUser = pub.data.profile) }
+                        }
+                        if (sfuManager.callState.value is com.example.core.rtc.CallUiState.Idle) {
+                            val incomingP2p = repository.pollIncomingP2pCall()
+                            _uiState.update { it.copy(incomingP2pCall = incomingP2p, incomingSfuCall = null) }
+                        }
+                    } else {
+                        val adm = repository.fetchAdminDashboard()
+                        if (adm is RepoResult.Success) {
+                            _uiState.update {
+                                it.copy(
+                                    adminDashboard = adm.data,
+                                    companyConfig = adm.data.companyConfig,
+                                    ratesConfig = adm.data.ratesConfig,
+                                    withdrawBanks = adm.data.withdrawBanks,
+                                    appUpdatePopup = adm.data.appUpdatePopup
+                                )
+                            }
+                        }
+                    }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Prevent transient network/JSON issues in background live-sync from crashing the app
                 }
             }
         }
@@ -390,8 +456,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     fun setPremiumCustomization(icon: String, graphics: String) {
         val me = _uiState.value.currentUser
         val hasPremium = me?.activePlan == PlanTier.PREMIUM && !me.planExpired
-        if (!hasPremium && icon != "Classic") {
-            _uiState.update { it.copy(errorBanner = "Custom App Icons require an active Premium plan.") }
+        if (!hasPremium && (icon != "Classic" || !graphics.equals("Obsidian", ignoreCase = true))) {
+            _uiState.update { it.copy(errorBanner = "Custom App Icons & Graphics require an active Premium plan.") }
             return
         }
         val prevIcon = _uiState.value.preferences.customIconStyle
@@ -400,7 +466,21 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 AppIconSwitcher.applyLauncherIcon(getApplication(), icon)
             }
             repository.setPremiumCustomization(icon, graphics)
-            _uiState.update { it.copy(statusBanner = "Custom App Icon updated to $icon") }
+            _uiState.update { it.copy(statusBanner = "Customization updated ($icon · $graphics)") }
+        }
+    }
+
+    fun setCustomFont(fontKey: String) {
+        val option = AppFontOption.fromKey(fontKey)
+        val me = _uiState.value.currentUser
+        val hasPremium = me?.activePlan == PlanTier.PREMIUM && !me.planExpired
+        if (option.premiumOnly && !hasPremium) {
+            _uiState.update { it.copy(errorBanner = "Custom Fonts require an active Premium plan.") }
+            return
+        }
+        viewModelScope.launch {
+            repository.setCustomFontStyle(option.key)
+            _uiState.update { it.copy(statusBanner = "App font updated to ${option.label}") }
         }
     }
 
@@ -614,7 +694,9 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                         return@launch
                     }
                     sessionVerifiedPin = decryptedPin
-                    repository.setBiometricEnrollment(profile.uid, profile.name, profile.profilePhotoUrl, encrypted!!)
+                    if (!encrypted.isNullOrBlank()) {
+                        repository.setBiometricEnrollment(profile.uid, profile.name, profile.profilePhotoUrl, encrypted)
+                    }
                     _uiState.update {
                         syncQuizState(
                             it.copy(
@@ -925,18 +1007,18 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     }
                     syncBgmForCurrentState()
                     checkAndEnforceMaintenance(home.data.profile, home.data.ratesConfig)
-                    refreshRoleWorkspace(home.data.profile.role)
+                    refreshRoleWorkspace(home.data.profile.role, fetchHomeFeedInUserFeeds = false)
                 }
                 is RepoResult.Error -> Unit
             }
         }
     }
 
-    private fun refreshRoleWorkspace(role: UserRole) {
+    private fun refreshRoleWorkspace(role: UserRole, fetchHomeFeedInUserFeeds: Boolean = true) {
         when (role) {
             UserRole.USER -> {
                 _uiState.update { it.copy(adminDashboard = null, publisherDashboard = null) }
-                loadUserFeeds()
+                loadUserFeeds(includeHomeFeed = fetchHomeFeedInUserFeeds)
             }
             UserRole.PUBLISHER -> {
                 _uiState.update { it.copy(adminDashboard = null) }
@@ -952,29 +1034,31 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun loadUserFeeds() {
+    fun loadUserFeeds(includeHomeFeed: Boolean = true) {
         viewModelScope.launch {
-            launch {
-                val res = repository.fetchHomeFeed()
-                if (res is RepoResult.Success) {
-                    val triggerPopup = maybeTriggerUpdatePopup(res.data.appUpdatePopup, _uiState.value.preferences)
-                    _uiState.update {
-                        syncQuizState(
-                            it.copy(
-                                currentUser = res.data.profile,
-                                homeBanners = res.data.homeBanners,
-                                targetProgress = res.data.targetProgress,
-                                companyConfig = res.data.companyConfig,
-                                ratesConfig = res.data.ratesConfig,
-                                lastQuizAttemptAtMs = res.data.lastQuizAttemptAtMs,
-                                unreadNotificationCount = res.data.unreadNotificationCount,
-                                withdrawBanks = res.data.withdrawBanks,
-                                appUpdatePopup = res.data.appUpdatePopup,
-                                showUpdatePopupDialog = it.showUpdatePopupDialog || triggerPopup
+            if (includeHomeFeed) {
+                launch {
+                    val res = repository.fetchHomeFeed()
+                    if (res is RepoResult.Success) {
+                        val triggerPopup = maybeTriggerUpdatePopup(res.data.appUpdatePopup, _uiState.value.preferences)
+                        _uiState.update {
+                            syncQuizState(
+                                it.copy(
+                                    currentUser = res.data.profile,
+                                    homeBanners = res.data.homeBanners,
+                                    targetProgress = res.data.targetProgress,
+                                    companyConfig = res.data.companyConfig,
+                                    ratesConfig = res.data.ratesConfig,
+                                    lastQuizAttemptAtMs = res.data.lastQuizAttemptAtMs,
+                                    unreadNotificationCount = res.data.unreadNotificationCount,
+                                    withdrawBanks = res.data.withdrawBanks,
+                                    appUpdatePopup = res.data.appUpdatePopup,
+                                    showUpdatePopupDialog = it.showUpdatePopupDialog || triggerPopup
+                                )
                             )
-                        )
+                        }
+                        syncBgmForCurrentState()
                     }
-                    syncBgmForCurrentState()
                 }
             }
             launch {
@@ -999,12 +1083,14 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
 
     fun initiateNagorikDeposit(amountBdt: Double) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            _uiState.update { it.copy(isLoading = true, isPreparingDeposit = true, errorBanner = null) }
             when (val res = repository.createNagorikDeposit(amountBdt)) {
                 is RepoResult.Success -> _uiState.update {
-                    it.copy(isLoading = false, activeNagorikCheckout = res.data)
+                    it.copy(isLoading = false, isPreparingDeposit = false, activeNagorikCheckout = res.data)
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update {
+                    it.copy(isLoading = false, isPreparingDeposit = false, errorBanner = res.message)
+                }
             }
         }
     }
@@ -2561,132 +2647,130 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // --- Admin, Moderator & Super Admin Actions ---
-    fun loadAdminDashboard() {
+    private suspend fun refreshAdminDashboardNow() {
+        when (val res = repository.fetchAdminDashboard()) {
+            is RepoResult.Success -> _uiState.update {
+                it.copy(
+                    adminDashboard = res.data,
+                    companyConfig = res.data.companyConfig,
+                    ratesConfig = res.data.ratesConfig,
+                    withdrawBanks = res.data.withdrawBanks,
+                    appUpdatePopup = res.data.appUpdatePopup,
+                    isAdminRefreshing = false
+                )
+            }
+            is RepoResult.Error -> _uiState.update {
+                it.copy(isAdminRefreshing = false, errorBanner = res.message)
+            }
+        }
+    }
+
+    fun loadAdminDashboard(silent: Boolean = false) {
         viewModelScope.launch {
-            when (val res = repository.fetchAdminDashboard()) {
-                is RepoResult.Success -> _uiState.update {
-                    it.copy(
-                        adminDashboard = res.data,
-                        companyConfig = res.data.companyConfig,
-                        ratesConfig = res.data.ratesConfig,
-                        withdrawBanks = res.data.withdrawBanks,
-                        appUpdatePopup = res.data.appUpdatePopup
-                    )
+            if (!silent) {
+                _uiState.update { it.copy(isAdminRefreshing = true) }
+            }
+            refreshAdminDashboardNow()
+        }
+    }
+
+    private fun runAdminSectionAction(
+        section: String,
+        action: suspend () -> RepoResult<*>,
+        onSuccessMessage: (Any?) -> String,
+        alsoRefreshFeed: Boolean = false,
+        alsoRefreshAudio: Boolean = false,
+        alsoRefreshSession: Boolean = false
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(adminBusySection = section, errorBanner = null) }
+            when (val res = action()) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(statusBanner = onSuccessMessage(res.data)) }
+                    if (alsoRefreshSession) refreshSessionData()
+                    if (alsoRefreshFeed) loadFeedPosts()
+                    if (alsoRefreshAudio) loadAudioCatalog()
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update {
+                    it.copy(adminBusySection = null, errorBanner = res.message)
+                }
             }
         }
     }
 
     fun adminReviewJob(id: String, status: String) {
-        viewModelScope.launch {
-            when (val res = repository.reviewMicroJob(id, status)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Micro job $status") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "OPERATIONS",
+            action = { repository.reviewMicroJob(id, status) },
+            onSuccessMessage = { "Micro job $status" }
+        )
     }
 
     fun adminReviewAd(id: String, status: String) {
-        viewModelScope.launch {
-            when (val res = repository.reviewAd(id, status)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Ad $status") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "OPERATIONS",
+            action = { repository.reviewAd(id, status) },
+            onSuccessMessage = { "Ad $status" }
+        )
     }
 
     fun adminReviewProduct(id: String, status: String) {
-        viewModelScope.launch {
-            when (val res = repository.reviewProduct(id, status)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Product $status") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "OPERATIONS",
+            action = { repository.reviewProduct(id, status) },
+            onSuccessMessage = { "Product $status" }
+        )
     }
 
     fun adminProcessRechargeOrTopUp(id: String, status: String) {
-        viewModelScope.launch {
-            when (val res = repository.processRechargeOrTopUp(id, status)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Request marked $status") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "OPERATIONS",
+            action = { repository.processRechargeOrTopUp(id, status) },
+            onSuccessMessage = { "Request marked $status" }
+        )
     }
 
     fun adminReplyTicket(id: String, status: String, reply: String) {
-        viewModelScope.launch {
-            when (val res = repository.replyTicketOrReport(id, status, reply)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Ticket updated") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "TICKETS",
+            action = { repository.replyTicketOrReport(id, status, reply) },
+            onSuccessMessage = { "Ticket updated" }
+        )
     }
 
     fun superAdminReviewWithdrawal(id: String, status: String, mfaCode: String) {
-        viewModelScope.launch {
-            when (val res = repository.superAdminReviewWithdrawal(id, status, mfaCode)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Withdrawal $status") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "OPERATIONS",
+            action = { repository.superAdminReviewWithdrawal(id, status, mfaCode) },
+            onSuccessMessage = { "Withdrawal $status" }
+        )
     }
 
     fun superAdminAdjustBalance(targetUid: String, deltaBdt: Double, reason: String, mfaCode: String) {
-        viewModelScope.launch {
-            when (val res = repository.superAdminAdjustBalance(SuperAdminBalanceAdjustRequest(targetUid, deltaBdt, reason, mfaCode))) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Audited balance adjustment logged.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "USERS",
+            action = { repository.superAdminAdjustBalance(SuperAdminBalanceAdjustRequest(targetUid, deltaBdt, reason, mfaCode)) },
+            onSuccessMessage = { "Audited balance adjustment logged." }
+        )
     }
 
     fun superAdminEditUid(currentUid: String, newUid: String, reason: String, mfaCode: String) {
-        viewModelScope.launch {
-            when (val res = repository.superAdminEditUid(SuperAdminUidEditRequest(currentUid, newUid, reason, mfaCode))) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "UID updated & audited.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "USERS",
+            action = { repository.superAdminEditUid(SuperAdminUidEditRequest(currentUid, newUid, reason, mfaCode)) },
+            onSuccessMessage = { "UID updated & audited." }
+        )
     }
 
     fun superAdminAccountAction(targetUid: String, action: String, planTier: String?, reason: String, mfaCode: String) {
-        viewModelScope.launch {
-            when (val res = repository.superAdminAccountAction(SuperAdminAccountActionRequest(targetUid, action, planTier, reason, mfaCode))) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Action $action applied to $targetUid") }
-                    loadAdminDashboard()
-                    if (targetUid == _uiState.value.currentUser?.uid) {
-                        refreshSessionData()
-                    }
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "USERS",
+            action = { repository.superAdminAccountAction(SuperAdminAccountActionRequest(targetUid, action, planTier, reason, mfaCode)) },
+            onSuccessMessage = { "Action $action applied to $targetUid" },
+            alsoRefreshSession = targetUid == _uiState.value.currentUser?.uid
+        )
     }
 
     fun superAdminCreateAdmin(
@@ -2699,25 +2783,24 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         permissions: List<AdminFunction> = emptyList(),
         requireTotp: Boolean = true
     ) {
-        viewModelScope.launch {
-            val req = SuperAdminCreateStaffRequest(
-                name = name,
-                mobile = mobile,
-                email = email,
-                pin = pin,
-                mfaCode = mfaCode,
-                role = role,
-                permissions = permissions.map { it.name },
-                requireTotp = requireTotp
-            )
-            when (val res = repository.superAdminCreateAdmin(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "${res.data.role.name} created: UID ${res.data.uid}") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+        val req = SuperAdminCreateStaffRequest(
+            name = name,
+            mobile = mobile,
+            email = email,
+            pin = pin,
+            mfaCode = mfaCode,
+            role = role,
+            permissions = permissions.map { it.name },
+            requireTotp = requireTotp
+        )
+        runAdminSectionAction(
+            section = "STAFF",
+            action = { repository.superAdminCreateAdmin(req) },
+            onSuccessMessage = { data ->
+                val created = data as? UserProfile
+                if (created != null) "${created.role.name} created: UID ${created.uid}" else "Staff account created."
             }
-        }
+        )
     }
 
     fun updateStaffPermissions(
@@ -2727,226 +2810,157 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         resetPin: String?,
         mfaCode: String
     ) {
-        viewModelScope.launch {
-            val req = AdminUpdateStaffPermissionsRequest(
-                targetUid = targetUid,
-                permissions = permissions.map { it.name },
-                requireTotp = requireTotp,
-                resetPin = resetPin?.takeIf { it.isNotBlank() },
-                mfaCode = mfaCode
-            )
-            when (val res = repository.updateStaffPermissions(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Permissions updated for UID $targetUid") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        val req = AdminUpdateStaffPermissionsRequest(
+            targetUid = targetUid,
+            permissions = permissions.map { it.name },
+            requireTotp = requireTotp,
+            resetPin = resetPin?.takeIf { it.isNotBlank() },
+            mfaCode = mfaCode
+        )
+        runAdminSectionAction(
+            section = "STAFF",
+            action = { repository.updateStaffPermissions(req) },
+            onSuccessMessage = { "Permissions updated for UID $targetUid" }
+        )
     }
 
     fun superAdminRevokeAdmin(adminUid: String, mfaCode: String) {
-        viewModelScope.launch {
-            when (val res = repository.superAdminRevokeAdmin(adminUid, mfaCode)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Staff access suspended: $adminUid") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "STAFF",
+            action = { repository.superAdminRevokeAdmin(adminUid, mfaCode) },
+            onSuccessMessage = { "Staff access suspended: $adminUid" }
+        )
     }
 
     fun adminEditUserFull(req: AdminEditUserFullRequest) {
-        viewModelScope.launch {
-            when (val res = repository.adminEditUserFull(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "User ${res.data.uid} updated.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+        runAdminSectionAction(
+            section = "USERS",
+            action = { repository.adminEditUserFull(req) },
+            onSuccessMessage = { data ->
+                val u = data as? UserProfile
+                "User ${u?.uid ?: req.targetUid} updated."
             }
-        }
+        )
     }
 
     fun upsertMicroJob(req: AdminUpsertJobRequest) {
-        viewModelScope.launch {
-            when (val res = repository.upsertMicroJob(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Micro job saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "JOBS",
+            action = { repository.upsertMicroJob(req) },
+            onSuccessMessage = { "Micro job saved." }
+        )
     }
 
     fun deleteMicroJob(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteMicroJob(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Micro job deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "JOBS",
+            action = { repository.deleteMicroJob(id) },
+            onSuccessMessage = { "Micro job deleted." }
+        )
     }
 
     fun upsertAd(req: AdminUpsertAdRequest) {
-        viewModelScope.launch {
-            when (val res = repository.upsertAd(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Ad saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "ADS",
+            action = { repository.upsertAd(req) },
+            onSuccessMessage = { "Ad saved." }
+        )
     }
 
     fun deleteAd(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteAd(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Ad deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "ADS",
+            action = { repository.deleteAd(id) },
+            onSuccessMessage = { "Ad deleted." }
+        )
     }
 
     fun upsertBanner(req: AdminUpsertBannerRequest) {
-        viewModelScope.launch {
-            when (val res = repository.upsertBanner(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Home banner saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "BANNERS",
+            action = { repository.upsertBanner(req) },
+            onSuccessMessage = { "Home banner saved." }
+        )
     }
 
     fun deleteBanner(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteBanner(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Home banner deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "BANNERS",
+            action = { repository.deleteBanner(id) },
+            onSuccessMessage = { "Home banner deleted." }
+        )
     }
 
     fun upsertProduct(req: AdminUpsertProductRequest) {
-        viewModelScope.launch {
-            when (val res = repository.upsertProduct(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Product saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "PRODUCTS",
+            action = { repository.upsertProduct(req) },
+            onSuccessMessage = { "Product saved." }
+        )
     }
 
     fun deleteProduct(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteProduct(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Product deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "PRODUCTS",
+            action = { repository.deleteProduct(id) },
+            onSuccessMessage = { "Product deleted." }
+        )
     }
 
     fun upsertNotice(req: AdminUpsertNoticeRequest) {
-        viewModelScope.launch {
-            when (val res = repository.upsertNotice(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Notice published.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "NOTICES",
+            action = { repository.upsertNotice(req) },
+            onSuccessMessage = { "Notice published." }
+        )
     }
 
     fun deleteNotice(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteNotice(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Notice deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "NOTICES",
+            action = { repository.deleteNotice(id) },
+            onSuccessMessage = { "Notice deleted." }
+        )
     }
 
     fun upsertDriveOffer(req: AdminUpsertDriveOfferRequest) {
-        viewModelScope.launch {
-            when (val res = repository.upsertDriveOffer(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Drive offer saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "DRIVE_OFFERS",
+            action = { repository.upsertDriveOffer(req) },
+            onSuccessMessage = { "Drive offer saved." }
+        )
     }
 
     fun deleteDriveOffer(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteDriveOffer(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Drive offer deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "DRIVE_OFFERS",
+            action = { repository.deleteDriveOffer(id) },
+            onSuccessMessage = { "Drive offer deleted." }
+        )
     }
 
     fun upsertTopUpPackage(req: AdminUpsertTopUpPackageRequest) {
-        viewModelScope.launch {
-            when (val res = repository.upsertTopUpPackage(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "TopUp package saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "GAME_TOPUP",
+            action = { repository.upsertTopUpPackage(req) },
+            onSuccessMessage = { "TopUp package saved." }
+        )
     }
 
     fun deleteTopUpPackage(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteTopUpPackage(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "TopUp package deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "GAME_TOPUP",
+            action = { repository.deleteTopUpPackage(id) },
+            onSuccessMessage = { "TopUp package deleted." }
+        )
     }
 
     fun upsertSmmPlatform(req: AdminUpsertSmmPlatformRequest) {
-        viewModelScope.launch {
-            when (val res = repository.upsertSmmPlatform(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "SMM platform saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "SMM",
+            action = { repository.upsertSmmPlatform(req) },
+            onSuccessMessage = { "SMM platform saved." }
+        )
     }
 
     fun upsertSmmPlatformWithVideo(
@@ -2961,14 +2975,14 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         emails: List<String> = emptyList()
     ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update { it.copy(adminBusySection = "SMM", errorBanner = null) }
             var finalVideoUrl = existingVideoUrl?.trim()?.takeIf { it.isNotEmpty() }
             if (videoUri != null) {
                 val up = repository.uploadUriToR2(videoUri, "smm_tutorials")
                 if (up is RepoResult.Success) {
                     finalVideoUrl = up.data
                 } else if (up is RepoResult.Error) {
-                    _uiState.update { it.copy(isLoading = false, errorBanner = up.message) }
+                    _uiState.update { it.copy(adminBusySection = null, errorBanner = up.message) }
                     return@launch
                 }
             }
@@ -2984,56 +2998,47 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             )
             when (val res = repository.upsertSmmPlatform(req)) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, statusBanner = "SMM saved.") }
+                    _uiState.update { it.copy(statusBanner = "SMM saved.") }
                     refreshSessionData()
-                    loadAdminDashboard()
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
 
     fun reviewSmmSubmission(id: String, status: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            when (val res = repository.reviewSmmSubmission(id, status)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, statusBanner = "SMM submission $status!") }
-                    refreshSessionData()
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "SMM",
+            action = { repository.reviewSmmSubmission(id, status) },
+            onSuccessMessage = { "SMM submission $status!" },
+            alsoRefreshSession = true
+        )
     }
 
     fun adminReviewTypingSubmission(id: String, status: String) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
-            when (val res = repository.reviewTypingSubmission(id, status)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, statusBanner = "Typing submission $status!") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "OPERATIONS",
+            action = { repository.reviewTypingSubmission(id, status) },
+            onSuccessMessage = { "Typing submission $status!" }
+        )
     }
 
     fun deleteSmmPlatform(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteSmmPlatform(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "SMM platform deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "SMM",
+            action = { repository.deleteSmmPlatform(id) },
+            onSuccessMessage = { "SMM platform deleted." }
+        )
     }
 
     fun updateCompanyAndRates(company: CompanyConfig, rates: PlatformRatesConfig, mfaCode: String) {
+        val section = if (rates != _uiState.value.ratesConfig && company == _uiState.value.companyConfig &&
+            rates.adViewLinks != _uiState.value.ratesConfig.adViewLinks
+        ) "AD_LINKS" else "COMPANY_RATES"
         viewModelScope.launch {
+            _uiState.update { it.copy(adminBusySection = section, errorBanner = null) }
             when (val res = repository.updateCompanyAndRates(AdminCompanyAndRatesUpdateRequest(company, rates, mfaCode))) {
                 is RepoResult.Success -> {
                     _uiState.update {
@@ -3043,24 +3048,27 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                             statusBanner = "Company info & platform rates saved."
                         )
                     }
-                    loadAdminDashboard()
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
 
     fun inspectTotpSetup(targetUid: String) {
         viewModelScope.launch {
+            _uiState.update { it.copy(adminBusySection = "STAFF") }
             when (val res = repository.fetchTotpSetup(targetUid)) {
-                is RepoResult.Success -> _uiState.update { it.copy(activeTotpInspector = res.data) }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+                is RepoResult.Success -> _uiState.update { it.copy(adminBusySection = null, activeTotpInspector = res.data) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
 
     fun rotateTotpSecret(targetUid: String, mfaCode: String) {
         viewModelScope.launch {
+            _uiState.update { it.copy(adminBusySection = "STAFF") }
             when (val res = repository.rotateTotpSecret(targetUid, mfaCode)) {
                 is RepoResult.Success -> {
                     _uiState.update {
@@ -3069,9 +3077,10 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                             statusBanner = res.message ?: "New TOTP secret generated."
                         )
                     }
-                    loadAdminDashboard()
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
@@ -3081,51 +3090,41 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun adminUpsertPromoCode(req: AdminUpsertPromoRequest) {
-        viewModelScope.launch {
-            when (val res = repository.upsertPromoCode(req)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Promo code '${res.data.code}' saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+        runAdminSectionAction(
+            section = "PROMO_CODES",
+            action = { repository.upsertPromoCode(req) },
+            onSuccessMessage = { data ->
+                val p = data as? PromoCodeItem
+                "Promo code '${p?.code ?: req.code}' saved."
             }
-        }
+        )
     }
 
     fun adminDeletePromoCode(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deletePromoCode(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Promo code deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "PROMO_CODES",
+            action = { repository.deletePromoCode(id) },
+            onSuccessMessage = { "Promo code deleted." }
+        )
     }
 
     fun adminUpsertCategory(targetType: String, name: String) {
-        viewModelScope.launch {
-            when (val res = repository.upsertCategory(AdminUpsertCategoryRequest(targetType, name))) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Category '${res.data.name}' saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+        runAdminSectionAction(
+            section = "CATEGORIES",
+            action = { repository.upsertCategory(AdminUpsertCategoryRequest(targetType, name)) },
+            onSuccessMessage = { data ->
+                val c = data as? MarketplaceCategory
+                "Category '${c?.name ?: name}' saved."
             }
-        }
+        )
     }
 
     fun adminDeleteCategory(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteCategory(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Category deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "CATEGORIES",
+            action = { repository.deleteCategory(id) },
+            onSuccessMessage = { "Category deleted." }
+        )
     }
 
     fun adminUpsertDiscoverGroup(
@@ -3138,14 +3137,14 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         allowMemberMessages: Boolean
     ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update { it.copy(adminBusySection = "GROUPS", errorBanner = null) }
             var finalAvatarUrl = existingAvatarUrl?.trim()?.takeIf { it.isNotEmpty() }
             if (avatarUri != null) {
                 val up = repository.uploadUriToR2(avatarUri, "group_avatars")
                 if (up is RepoResult.Success) {
                     finalAvatarUrl = up.data
                 } else if (up is RepoResult.Error) {
-                    _uiState.update { it.copy(isLoading = false, errorBanner = up.message) }
+                    _uiState.update { it.copy(adminBusySection = null, errorBanner = up.message) }
                     return@launch
                 }
             }
@@ -3159,36 +3158,29 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             )
             when (val res = repository.upsertDiscoverGroup(req)) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, statusBanner = "Group '${res.data.name}' (#${res.data.code5}) saved.") }
-                    loadAdminDashboard()
+                    _uiState.update { it.copy(statusBanner = "Group '${res.data.name}' (#${res.data.code5}) saved.") }
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
 
     fun adminDeleteDiscoverGroup(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteDiscoverGroup(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "Discover group deleted.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "GROUPS",
+            action = { repository.deleteDiscoverGroup(id) },
+            onSuccessMessage = { "Discover group deleted." }
+        )
     }
 
     fun updateSmmSubmissionCode(submissionId: String, code: String) {
-        viewModelScope.launch {
-            when (val res = repository.updateSmmSubmissionCode(submissionId, code)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "SMM submission code saved.") }
-                    loadAdminDashboard()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "SMM",
+            action = { repository.updateSmmSubmissionCode(submissionId, code) },
+            onSuccessMessage = { "SMM submission code saved." }
+        )
     }
 
     fun adminUpsertFeedPostWithUpload(
@@ -3200,14 +3192,14 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         existingMediaUrl: String?
     ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update { it.copy(adminBusySection = "FEED", errorBanner = null) }
             var finalUrl = existingMediaUrl?.trim()?.takeIf { it.isNotEmpty() }
             if (mediaUri != null && mediaType != "TEXT") {
                 val up = repository.uploadUriToR2(mediaUri, "feed_media")
                 if (up is RepoResult.Success) {
                     finalUrl = up.data
                 } else if (up is RepoResult.Error) {
-                    _uiState.update { it.copy(isLoading = false, errorBanner = up.message) }
+                    _uiState.update { it.copy(adminBusySection = null, errorBanner = up.message) }
                     return@launch
                 }
             }
@@ -3220,26 +3212,23 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             )
             when (val res = repository.upsertFeedPost(req)) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, statusBanner = "ফিড পোস্ট সেভ হয়েছে!") }
-                    loadAdminDashboard()
+                    _uiState.update { it.copy(statusBanner = "ফিড পোস্ট সেভ হয়েছে!") }
                     loadFeedPosts()
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
 
     fun adminDeleteFeedPost(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteFeedPost(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "ফিড পোস্ট ডিলিট হয়েছে।") }
-                    loadAdminDashboard()
-                    loadFeedPosts()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "FEED",
+            action = { repository.deleteFeedPost(id) },
+            onSuccessMessage = { "ফিড পোস্ট ডিলিট হয়েছে।" },
+            alsoRefreshFeed = true
+        )
     }
 
     fun adminUpsertAudioTrackWithUpload(
@@ -3250,19 +3239,19 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         existingAudioUrl: String?
     ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true) }
+            _uiState.update { it.copy(adminBusySection = "AUDIO", errorBanner = null) }
             var finalUrl = existingAudioUrl?.trim()?.takeIf { it.isNotEmpty() }
             if (audioUri != null) {
                 val up = repository.uploadUriToR2(audioUri, "audio_tracks")
                 if (up is RepoResult.Success) {
                     finalUrl = up.data
                 } else if (up is RepoResult.Error) {
-                    _uiState.update { it.copy(isLoading = false, errorBanner = up.message) }
+                    _uiState.update { it.copy(adminBusySection = null, errorBanner = up.message) }
                     return@launch
                 }
             }
             if (finalUrl.isNullOrBlank()) {
-                _uiState.update { it.copy(isLoading = false, errorBanner = "একটি অডিও ফাইল (MP3/M4A) সিলেক্ট করুন।") }
+                _uiState.update { it.copy(adminBusySection = null, errorBanner = "একটি অডিও ফাইল (MP3/M4A) সিলেক্ট করুন।") }
                 return@launch
             }
             val req = AdminUpsertAudioTrackRequest(
@@ -3273,61 +3262,64 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             )
             when (val res = repository.upsertAudioTrack(req)) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(isLoading = false, statusBanner = "অডিও ট্র্যাক সেভ হয়েছে!") }
-                    loadAdminDashboard()
+                    _uiState.update { it.copy(statusBanner = "অডিও ট্র্যাক সেভ হয়েছে!") }
                     loadAudioCatalog()
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
 
     fun adminDeleteAudioTrack(id: String) {
-        viewModelScope.launch {
-            when (val res = repository.deleteAudioTrack(id)) {
-                is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "অডিও ট্র্যাক ডিলিট হয়েছে।") }
-                    loadAdminDashboard()
-                    loadAudioCatalog()
-                }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            }
-        }
+        runAdminSectionAction(
+            section = "AUDIO",
+            action = { repository.deleteAudioTrack(id) },
+            onSuccessMessage = { "অডিও ট্র্যাক ডিলিট হয়েছে।" },
+            alsoRefreshAudio = true
+        )
     }
 
     fun adminUpdateWithdrawBanks(settings: WithdrawBankSettings) {
         viewModelScope.launch {
+            _uiState.update { it.copy(adminBusySection = "WITHDRAW_BANKS", errorBanner = null) }
             when (val res = repository.updateWithdrawBanks(settings)) {
                 is RepoResult.Success -> {
                     _uiState.update { it.copy(withdrawBanks = res.data, statusBanner = "উইথড্র ব্যাংক সেটিংস আপডেট হয়েছে।") }
-                    loadAdminDashboard()
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
 
     fun adminSaveAppUpdatePopup(title: String, linkUrl: String, latestVersionCode: Int) {
         viewModelScope.launch {
+            _uiState.update { it.copy(adminBusySection = "APP_UPDATE", errorBanner = null) }
             val cfg = AppUpdatePopupConfig(title.trim(), linkUrl.trim(), latestVersionCode.coerceAtLeast(0))
             when (val res = repository.saveAppUpdatePopup(cfg)) {
                 is RepoResult.Success -> {
                     _uiState.update { it.copy(appUpdatePopup = res.data, statusBanner = "অ্যাপ আপডেট পপআপ সেভ হয়েছে।") }
-                    loadAdminDashboard()
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
 
     fun adminDeleteAppUpdatePopup() {
         viewModelScope.launch {
+            _uiState.update { it.copy(adminBusySection = "APP_UPDATE", errorBanner = null) }
             when (val res = repository.deleteAppUpdatePopup()) {
                 is RepoResult.Success -> {
                     _uiState.update { it.copy(appUpdatePopup = res.data, showUpdatePopupDialog = false, statusBanner = "অ্যাপ আপডেট পপআপ ডিলিট হয়েছে।") }
-                    loadAdminDashboard()
+                    refreshAdminDashboardNow()
+                    _uiState.update { it.copy(adminBusySection = null) }
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }

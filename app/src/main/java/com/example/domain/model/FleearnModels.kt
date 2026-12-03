@@ -237,7 +237,11 @@ data class UserProfile(
     val planExpiresAtMs: Long = 0L,
     val planExpired: Boolean = false,
     val callerTuneUrl: String? = null,
-    val adminVisiblePin: String? = null
+    val adminVisiblePin: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationAddress: String? = null,
+    val locationUpdatedAtIso: String? = null
 )
 
 @JsonClass(generateAdapter = true)

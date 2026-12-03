@@ -24,13 +24,14 @@ import com.example.domain.model.*
 import com.example.ui.components.FleearnLuxuryCard
 import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.LocalFleearnFontFamily
 
 @Composable
 fun AdminContentMarketplaceTab(
     actor: UserProfile,
     dashboard: AdminDashboardResponse?,
+    adminBusySection: String? = null,
     onUpsertJob: (AdminUpsertJobRequest) -> Unit,
     onDeleteJob: (String) -> Unit,
     onUpsertBanner: (AdminUpsertBannerRequest) -> Unit,
@@ -108,10 +109,26 @@ fun AdminContentMarketplaceTab(
             }
         }
 
+        val activeSectionKey = when (selectedSection) {
+            "Jobs" -> "JOBS"
+            "Banners" -> "BANNERS"
+            "Ads" -> "ADS"
+            "Products" -> "PRODUCTS"
+            "Categories" -> "CATEGORIES"
+            "Groups" -> "GROUPS"
+            "Notices" -> "NOTICES"
+            "Feed" -> "FEED"
+            "Audio" -> "AUDIO"
+            else -> null
+        }
+
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (adminBusySection != null && adminBusySection == activeSectionKey) {
+                item { AdminSectionLoadingCard(selectedSection) }
+            }
             when (selectedSection) {
                 "Jobs" -> {
                     item {
@@ -397,6 +414,7 @@ fun AdminContentMarketplaceTab(
 fun AdminServicesAndSettingsTab(
     actor: UserProfile,
     dashboard: AdminDashboardResponse?,
+    adminBusySection: String? = null,
     onDepositClick: () -> Unit,
     onUpsertDriveOffer: (AdminUpsertDriveOfferRequest) -> Unit,
     onDeleteDriveOffer: (String) -> Unit,
@@ -469,10 +487,25 @@ fun AdminServicesAndSettingsTab(
             }
         }
 
+        val activeSectionKey = when (selectedSection) {
+            "Company & Rates" -> "COMPANY_RATES"
+            "Promo Codes" -> "PROMO_CODES"
+            "Ad Links" -> "AD_LINKS"
+            "Withdraw Banks" -> "WITHDRAW_BANKS"
+            "App Update" -> "APP_UPDATE"
+            "Drive Offers" -> "DRIVE_OFFERS"
+            "Game TopUp" -> "GAME_TOPUP"
+            "SMM" -> "SMM"
+            else -> null
+        }
+
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (adminBusySection != null && adminBusySection == activeSectionKey) {
+                item { AdminSectionLoadingCard(selectedSection) }
+            }
             when (selectedSection) {
                 "Company & Rates" -> {
                     item {
@@ -608,7 +641,7 @@ fun AdminServicesAndSettingsTab(
                         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column {
-                                    Text(promo.code, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
+                                    Text(promo.code, fontFamily = LocalFleearnFontFamily.current, fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
                                     Text(
                                         "Discount: ${promo.discountBdt} BDT • ${if (promo.active) "ACTIVE" else "INACTIVE"}",
                                         style = MaterialTheme.typography.bodySmall
@@ -838,7 +871,7 @@ fun AdminServicesAndSettingsTab(
                     items(dashboard?.driveOffers.orEmpty(), key = { it.id }) { offer ->
                         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
                             Text("${offer.operatorName} • ${offer.title}", fontWeight = FontWeight.Bold)
-                            Text("${offer.dataGb} + ${offer.voiceMinutes} (${offer.validityDays}d) • ${offer.priceBdt} BDT (Cashback ${offer.commissionProfitBdt})", fontFamily = JetBrainsMonoFontFamily)
+                            Text("${offer.dataGb} + ${offer.voiceMinutes} (${offer.validityDays}d) • ${offer.priceBdt} BDT (Cashback ${offer.commissionProfitBdt})", fontFamily = LocalFleearnFontFamily.current)
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { editingDrive = offer; showDriveDialog = true }) { Text("Edit") }
@@ -860,7 +893,7 @@ fun AdminServicesAndSettingsTab(
                     items(dashboard?.topUpPackages.orEmpty(), key = { it.id }) { pkg ->
                         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
                             Text("${pkg.gameName} • ${pkg.diamondsLabel}", fontWeight = FontWeight.Bold)
-                            Text("Price: ${pkg.priceBdt} BDT • Cashback: ${pkg.cashbackBdt} BDT", fontFamily = JetBrainsMonoFontFamily)
+                            Text("Price: ${pkg.priceBdt} BDT • Cashback: ${pkg.cashbackBdt} BDT", fontFamily = LocalFleearnFontFamily.current)
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { editingTopUp = pkg; showTopUpDialog = true }) { Text("Edit") }
@@ -886,7 +919,7 @@ fun AdminServicesAndSettingsTab(
                                         "Balance: ${com.example.core.localization.formatMoney(actor.balanceBdt)}",
                                         color = LocalFleearnColors.current.profitGreen,
                                         fontWeight = FontWeight.Bold,
-                                        fontFamily = JetBrainsMonoFontFamily
+                                        fontFamily = LocalFleearnFontFamily.current
                                     )
                                     Text(
                                         "Posting SMM deducts (Slots × Reward) + 20 BDT/FSD placement fee from your wallet; only the poster reviews submissions.",
@@ -931,7 +964,7 @@ fun AdminServicesAndSettingsTab(
                             Text(smm.instructions, style = MaterialTheme.typography.bodySmall)
                             Text(
                                 "Reward: ${com.example.core.localization.formatMoney(smm.rewardPriceBdt)} • Slots: ${smm.remainingSlots}/${smm.totalSlots}",
-                                fontFamily = JetBrainsMonoFontFamily,
+                                fontFamily = LocalFleearnFontFamily.current,
                                 style = MaterialTheme.typography.labelSmall
                             )
                             Text(

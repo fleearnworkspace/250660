@@ -70,8 +70,8 @@ import com.example.domain.model.UserRole
 import com.example.ui.components.*
 import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.LocalFleearnFontFamily
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import org.webrtc.EglBase
@@ -415,7 +415,7 @@ fun UserDiscoverScreen(
                         Text(grp.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             text = "Group #${grp.code5} • ${grp.memberCount} members",
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             style = MaterialTheme.typography.labelSmall,
                             color = FleearnMagentaBright
                         )
@@ -625,7 +625,7 @@ fun UserDiscoverScreen(
                                                 Text(
                                                     text = "#${grp.code5}",
                                                     color = FleearnMagentaBright,
-                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontFamily = LocalFleearnFontFamily.current,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -855,7 +855,7 @@ private fun DiscoverGroupInfoDialog(
                     Text(
                         text = "Group #${info.code5} • ${info.memberCount} members",
                         style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFamily = LocalFleearnFontFamily.current,
                         color = FleearnMagentaBright
                     )
                 }
@@ -918,7 +918,7 @@ private fun DiscoverGroupInfoDialog(
                                 Text(
                                     text = "UID ••••${member.uidLast4}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFamily = LocalFleearnFontFamily.current,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -989,6 +989,14 @@ private fun E2EChatThreadScreen(
         }
         mediaPlayer = null
         playingMessageId = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            stopPlayback()
+            runCatching { recorder?.release() }
+            recorder = null
+        }
     }
 
     fun startPlayback(msgId: String, audioUrl: String) {
@@ -1232,7 +1240,7 @@ private fun E2EChatThreadScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Recording ${formatDurationSeconds(recordSeconds)}",
-                                fontFamily = JetBrainsMonoFontFamily,
+                                fontFamily = LocalFleearnFontFamily.current,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -1536,7 +1544,7 @@ private fun ChatMessageBubble(
                         Text(
                             text = formatDurationSeconds(dur),
                             color = textColor,
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -1715,7 +1723,7 @@ fun ActiveSfuCallOverlay(
                             if (callState.isMuted) append(" • Muted")
                             if (callState.isSpeakerOn) append(" • Speaker")
                         },
-                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFamily = LocalFleearnFontFamily.current,
                         color = Color.White.copy(alpha = 0.72f)
                     )
 
@@ -1867,6 +1875,14 @@ private fun DiscoverGroupChatScreen(
         }
         mediaPlayer = null
         playingMessageId = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            stopPlayback()
+            runCatching { recorder?.release() }
+            recorder = null
+        }
     }
 
     fun startPlayback(msgId: String, audioUrl: String) {
@@ -2077,7 +2093,7 @@ private fun DiscoverGroupChatScreen(
                         }
                         Text(
                             text = "Recording ${formatDurationSeconds(recordSeconds)}",
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(

@@ -153,6 +153,7 @@ export default {
       // --- User Home, Profile, 2FA, Plans & Wallet ---
       if (method === "GET" && path === "/api/v1/user/home") return await handleHomeFeed(actor, env);
       if (method === "PUT" && path === "/api/v1/user/profile") return await handleUpdateProfile(actor, request, env);
+      if (method === "POST" && path === "/api/v1/user/location") return await handleUpdateLocation(actor, request, env);
       if (method === "PUT" && path === "/api/v1/user/pin") return await handleUpdatePin(actor, request, env);
       if (method === "POST" && path === "/api/v1/user/totp") return await handleToggleUserTotp(actor, request, env);
       if (method === "PUT" && path === "/api/v1/user/security-questions") return json({ success: true, message: "Saved" });
@@ -330,6 +331,10 @@ async function ensureAllTables(env) {
         e2e_public_key TEXT,
         caller_tune_url TEXT,
         plan_activated_verified INTEGER NOT NULL DEFAULT 0,
+        latitude REAL,
+        longitude REAL,
+        location_address TEXT,
+        location_updated_at_iso TEXT,
         created_at_iso TEXT NOT NULL
       )`,
       `CREATE TABLE IF NOT EXISTS sessions (token_id TEXT PRIMARY KEY, uid TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`,
@@ -573,6 +578,10 @@ async function ensureUsersTableColumns(env) {
     "ALTER TABLE users ADD COLUMN pin_enc TEXT",
     "ALTER TABLE users ADD COLUMN caller_tune_url TEXT",
     "ALTER TABLE users ADD COLUMN plan_activated_verified INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN latitude REAL",
+    "ALTER TABLE users ADD COLUMN longitude REAL",
+    "ALTER TABLE users ADD COLUMN location_address TEXT",
+    "ALTER TABLE users ADD COLUMN location_updated_at_iso TEXT",
     "ALTER TABLE withdrawals ADD COLUMN bank_details_json TEXT",
     "ALTER TABLE pending_deposits ADD COLUMN nagorik_txn_id TEXT",
     "ALTER TABLE ad_banners ADD COLUMN target_url TEXT",
@@ -866,6 +875,29 @@ async function handleUpdateProfile(actor, request, env) {
     b.country ?? actor.country, bVal(b.nidOrBirthReg ?? actor.nid_or_birth_reg),
     bVal(b.fatherName ?? actor.father_name), bVal(b.profilePhotoUrl ?? actor.profile_photo_url), actor.uid
   ).run();
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleUpdateLocation(actor, request, env) {
+  const b = await readJson(request);
+  const lat = Number(b.latitude);
+  const lng = Number(b.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    return json({ success: false, message: "Invalid location coordinates" }, 400);
+  }
+  const address = String(b.address || "").trim().slice(0, 300);
+  const nowIso = new Date().toISOString();
+  try {
+    await env.DB.prepare(
+      "UPDATE users SET latitude = ?, longitude = ?, location_address = ?, location_updated_at_iso = ? WHERE uid = ?"
+    ).bind(lat, lng, address, nowIso, actor.uid).run();
+  } catch (_e) {
+    await ensureUsersTableColumns(env);
+    await env.DB.prepare(
+      "UPDATE users SET latitude = ?, longitude = ?, location_address = ?, location_updated_at_iso = ? WHERE uid = ?"
+    ).bind(lat, lng, address, nowIso, actor.uid).run();
+  }
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
   return json({ success: true, data: mapUser(updated) });
 }
@@ -2554,87 +2586,142 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
     const canViewPins = actorRoleNorm === "ADMIN" || actorRoleNorm === "SUPER_ADMIN";
     const isMod = actorRoleNorm === "MODERATOR";
 
-    const rawUsers = await safeSelect(env, "SELECT * FROM users ORDER BY serial_number ASC");
-    const users = [];
-    for (const u of rawUsers) {
-      const decPin = canViewPins ? await decryptPin(u.pin_enc, env) : null;
-      const mapped = mapUser(u, decPin);
-      if (isMod) {
-        users.push({ ...mapped, balanceBdt: 0, pendingBalanceBdt: 0, totalWithdrawnBdt: 0, adminVisiblePin: null });
-      } else {
-        users.push(mapped);
-      }
-    }
+    const [
+      rawUsers,
+      rawJobs,
+      rawAds,
+      rawBanners,
+      rawProducts,
+      rawWithdrawals,
+      rawRecharges,
+      rawTickets,
+      rawNotices,
+      rawFeedPosts,
+      rawAudioTracks,
+      rawDriveOffers,
+      rawTopUpPackages,
+      rawSmmPlatforms,
+      smmSubsRows,
+      typingRows,
+      feedbackRows,
+      rawPromoCodes,
+      rawCategories,
+      grpCounts,
+      rawDiscoverGroups,
+      roleSums,
+      rawLogs,
+      companyProfit,
+      companyConfig,
+      ratesConfig,
+      withdrawBanks,
+      appUpdatePopup
+    ] = await Promise.all([
+      safeSelect(env, "SELECT * FROM users ORDER BY serial_number ASC"),
+      safeSelect(env, "SELECT * FROM micro_jobs"),
+      safeSelect(env, "SELECT * FROM ad_banners"),
+      safeSelect(env, "SELECT * FROM home_banners"),
+      safeSelect(env, "SELECT * FROM resell_products"),
+      isMod ? Promise.resolve([]) : safeSelect(env, "SELECT * FROM withdrawals WHERE status = 'PENDING'"),
+      safeSelect(env, "SELECT * FROM recharge_topups WHERE status = 'PENDING'"),
+      safeSelect(env, "SELECT * FROM support_tickets"),
+      safeSelect(env, "SELECT * FROM notices"),
+      safeSelect(env, "SELECT * FROM feed_posts ORDER BY created_at_ms DESC, created_at_iso DESC LIMIT 100"),
+      safeSelect(env, "SELECT * FROM audio_tracks ORDER BY created_at_iso DESC"),
+      safeSelect(env, "SELECT * FROM drive_offers"),
+      safeSelect(env, "SELECT * FROM topup_packages"),
+      safeSelect(env, "SELECT * FROM smm_platforms"),
+      actorRoleNorm === "SUPER_ADMIN"
+        ? safeSelect(env, "SELECT * FROM smm_submissions WHERE creator_uid = ? OR creator_uid = '' ORDER BY created_at_iso DESC", [actor.uid])
+        : safeSelect(env, "SELECT * FROM smm_submissions WHERE creator_uid = ? ORDER BY created_at_iso DESC", [actor.uid]),
+      safeSelect(
+        env,
+        "SELECT t.*, COALESCE(u.name, '') AS user_name FROM typing_submissions t LEFT JOIN users u ON t.uid = u.uid WHERE t.status = 'PENDING' ORDER BY t.created_at_iso DESC"
+      ),
+      safeSelect(
+        env,
+        "SELECT f.*, COALESCE(u.name, '') AS user_name FROM feedbacks f LEFT JOIN users u ON f.uid = u.uid ORDER BY f.created_at_iso DESC LIMIT 100"
+      ),
+      safeSelect(env, "SELECT * FROM promo_codes ORDER BY created_at_iso DESC"),
+      safeSelect(env, "SELECT * FROM marketplace_categories ORDER BY target_type ASC, name ASC"),
+      safeSelect(env, "SELECT group_id, COUNT(*) AS cnt FROM discover_group_members GROUP BY group_id"),
+      safeSelect(env, "SELECT * FROM discover_groups ORDER BY created_at_iso DESC"),
+      isMod
+        ? Promise.resolve([])
+        : safeSelect(
+            env,
+            "SELECT UPPER(role) AS r, COALESCE(SUM(balance_bdt), 0) AS total FROM users WHERE UPPER(role) IN ('USER','PUBLISHER','MODERATOR') GROUP BY UPPER(role)"
+          ),
+      safeSelect(env, "SELECT * FROM audit_logs ORDER BY created_at_iso DESC LIMIT 100"),
+      actorRoleNorm === "SUPER_ADMIN" ? getSettingJson(env, "company_profit", null) : Promise.resolve(null),
+      getSettingJson(env, "company_config", {}),
+      getSettingJson(env, "rates_config", {}),
+      getSettingJson(env, "withdraw_banks", { bkashEnabled: true, nagadEnabled: true, redotpayEnabled: true, swiftEnabled: true }),
+      getSettingJson(env, "app_update_popup", { title: "", linkUrl: "", latestVersionCode: 0 })
+    ]);
 
-    const jobs = (await safeSelect(env, "SELECT * FROM micro_jobs")).map(mapJob);
-    const ads = (await safeSelect(env, "SELECT * FROM ad_banners")).map(mapAd);
-    const banners = (await safeSelect(env, "SELECT * FROM home_banners")).map(b => ({ id: b.id, imageUrl: b.image_url, title: b.title, targetUrl: b.target_url || null }));
-    const products = (await safeSelect(env, "SELECT * FROM resell_products")).map(mapProduct);
-    const withdrawals = (await safeSelect(env, "SELECT * FROM withdrawals WHERE status = 'PENDING'")).map(w => ({
+    const users = await Promise.all(
+      rawUsers.map(async (u) => {
+        const decPin = canViewPins ? await decryptPin(u.pin_enc, env) : null;
+        const mapped = mapUser(u, decPin);
+        return isMod
+          ? { ...mapped, balanceBdt: 0, pendingBalanceBdt: 0, totalWithdrawnBdt: 0, adminVisiblePin: null }
+          : mapped;
+      })
+    );
+
+    const jobs = rawJobs.map(mapJob);
+    const ads = rawAds.map(mapAd);
+    const banners = rawBanners.map(b => ({ id: b.id, imageUrl: b.image_url, title: b.title, targetUrl: b.target_url || null }));
+    const products = rawProducts.map(mapProduct);
+    const withdrawals = rawWithdrawals.map(w => ({
       id: w.id, uid: w.uid, method: w.method, walletNumber: w.wallet_number,
       bankDetails: safeParseJson(w.bank_details_json, null),
       grossAmountBdt: w.gross_amount_bdt, chargeBdt: w.charge_bdt, netPayableBdt: w.net_payable_bdt,
       status: w.status, createdAtIso: w.created_at_iso
     }));
-    const recharges = (await safeSelect(env, "SELECT * FROM recharge_topups WHERE status = 'PENDING'")).map(r => ({
+    const recharges = rawRecharges.map(r => ({
       id: r.id, uid: r.uid, requestType: r.request_type, operatorOrGame: r.operator_or_game,
       targetNumberOrGameUid: r.target_number_or_game_uid, amountBdt: r.amount_bdt,
       cashbackBdt: r.cashback_bdt, status: r.status
     }));
-    const tickets = (await safeSelect(env, "SELECT * FROM support_tickets")).map(t => ({
+    const tickets = rawTickets.map(t => ({
       id: t.id, uid: t.uid, type: t.type, title: t.title, description: t.description,
       telegramUsername: t.telegram_username, status: t.status, reply: t.reply
     }));
-    const notices = (await safeSelect(env, "SELECT * FROM notices")).map(n => ({
+    const notices = rawNotices.map(n => ({
       id: n.id, title: n.title, bodyText: n.body_text, attachmentUrl: n.attachment_url, attachmentType: n.attachment_type, createdAtIso: n.created_at_iso
     }));
-    const feedPosts = (await safeSelect(env, "SELECT * FROM feed_posts ORDER BY created_at_ms DESC, created_at_iso DESC LIMIT 100")).map(mapFeedPost);
-    const audioTracks = (await safeSelect(env, "SELECT * FROM audio_tracks ORDER BY created_at_iso DESC")).map(mapAudioTrack);
-    const driveOffers = (await safeSelect(env, "SELECT * FROM drive_offers")).map(mapDrive);
-    const topUpPackages = (await safeSelect(env, "SELECT * FROM topup_packages")).map(mapTopUp);
-    const smmPlatforms = (await safeSelect(env, "SELECT * FROM smm_platforms")).map(r =>
+    const feedPosts = rawFeedPosts.map(mapFeedPost);
+    const audioTracks = rawAudioTracks.map(mapAudioTrack);
+    const driveOffers = rawDriveOffers.map(mapDrive);
+    const topUpPackages = rawTopUpPackages.map(mapTopUp);
+    const smmPlatforms = rawSmmPlatforms.map(r =>
       mapSmmPlatform({ ...r, avail_emails: 0 })
     );
-    const smmSubsRows = actorRoleNorm === "SUPER_ADMIN"
-      ? await safeSelect(env, "SELECT * FROM smm_submissions WHERE creator_uid = ? OR creator_uid = '' ORDER BY created_at_iso DESC", [actor.uid])
-      : await safeSelect(env, "SELECT * FROM smm_submissions WHERE creator_uid = ? ORDER BY created_at_iso DESC", [actor.uid]);
     const smmSubmissions = smmSubsRows.map(s => ({
       id: s.id, platformId: s.platform_id, platformName: s.platform_name, creatorUid: s.creator_uid,
       userUid: s.user_uid, userName: s.user_name, entries: safeParseJson(s.entries_json, []),
       rewardPriceBdt: s.reward_price_bdt, moderatorCode: String(s.moderator_code || ""),
       status: s.status, createdAtIso: s.created_at_iso
     }));
-    const typingRows = await safeSelect(
-      env,
-      "SELECT t.*, COALESCE(u.name, '') AS user_name FROM typing_submissions t LEFT JOIN users u ON t.uid = u.uid WHERE t.status = 'PENDING' ORDER BY t.created_at_iso DESC"
-    );
     const typingSubmissions = typingRows.map(t => ({
       id: t.id, uid: t.uid, userName: String(t.user_name || ""),
       articleText: String(t.article_text || ""), status: t.status, createdAtIso: t.created_at_iso
     }));
-    const feedbackRows = await safeSelect(
-      env,
-      "SELECT f.*, COALESCE(u.name, '') AS user_name FROM feedbacks f LEFT JOIN users u ON f.uid = u.uid ORDER BY f.created_at_iso DESC LIMIT 100"
-    );
     const feedbacks = feedbackRows.map(f => ({
       id: f.id, uid: f.uid, userName: String(f.user_name || ""), stars: safeInt(f.stars, 5),
       comment: String(f.comment || ""), createdAtIso: String(f.created_at_iso || "")
     }));
-    const promoCodes = (await safeSelect(env, "SELECT * FROM promo_codes ORDER BY created_at_iso DESC")).map(p => ({
+    const promoCodes = rawPromoCodes.map(p => ({
       id: p.id, code: p.code, discountBdt: safeNum(p.discount_bdt, 0), active: safeBool(p.active), createdAtIso: p.created_at_iso || ""
     }));
-    const categories = (await safeSelect(env, "SELECT * FROM marketplace_categories ORDER BY target_type ASC, name ASC")).map(c => ({
+    const categories = rawCategories.map(c => ({
       id: c.id, targetType: c.target_type, name: c.name
     }));
-    const grpCounts = await safeSelect(env, "SELECT group_id, COUNT(*) AS cnt FROM discover_group_members GROUP BY group_id");
     const grpCountMap = new Map(grpCounts.map(r => [r.group_id, safeInt(r.cnt, 0)]));
-    const discoverGroups = (await safeSelect(env, "SELECT * FROM discover_groups ORDER BY created_at_iso DESC"))
+    const discoverGroups = rawDiscoverGroups
       .map(g => mapDiscoverGroup({ ...g, member_count: grpCountMap.get(g.id) || 0 }));
 
-    const roleSums = await safeSelect(
-      env,
-      "SELECT UPPER(role) AS r, COALESCE(SUM(balance_bdt), 0) AS total FROM users WHERE UPPER(role) IN ('USER','PUBLISHER','MODERATOR') GROUP BY UPPER(role)"
-    );
     let totalUserBdt = 0, totalPublisherBdt = 0, totalModeratorBdt = 0;
     for (const row of roleSums) {
       if (row.r === "USER") totalUserBdt = safeNum(row.total, 0);
@@ -2649,7 +2736,7 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
       totalEcosystemBdt: totalUserBdt + totalPublisherBdt + totalModeratorBdt
     };
 
-    const logs = (await safeSelect(env, "SELECT * FROM audit_logs ORDER BY created_at_iso DESC LIMIT 100")).map(l => ({
+    const logs = rawLogs.map(l => ({
       id: String(l.id ?? ""),
       actorUid: String(l.actor_uid ?? ""),
       actorRole: normalizeEnum(l.actor_role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "ADMIN"),
@@ -2658,11 +2745,6 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
       reason: String(l.reason ?? ""),
       createdAtIso: String(l.created_at_iso ?? "")
     }));
-    const companyProfit = actorRoleNorm === "SUPER_ADMIN" ? await getSettingJson(env, "company_profit", null) : null;
-    const companyConfig = await getSettingJson(env, "company_config", {});
-    const ratesConfig = await getSettingJson(env, "rates_config", {});
-    const withdrawBanks = await getSettingJson(env, "withdraw_banks", { bkashEnabled: true, nagadEnabled: true, redotpayEnabled: true, swiftEnabled: true });
-    const appUpdatePopup = await getSettingJson(env, "app_update_popup", { title: "", linkUrl: "", latestVersionCode: 0 });
 
     return json({
       success: true,
@@ -4159,7 +4241,11 @@ function mapUser(u, adminVisiblePin = null) {
     planExpiresAtMs: safeInt(u.plan_expires_at_ms, 0),
     planExpired: safeBool(u.plan_expired),
     callerTuneUrl: u.caller_tune_url ? String(u.caller_tune_url) : null,
-    adminVisiblePin: adminVisiblePin ? String(adminVisiblePin) : null
+    adminVisiblePin: adminVisiblePin ? String(adminVisiblePin) : null,
+    latitude: u.latitude != null ? Number(u.latitude) : null,
+    longitude: u.longitude != null ? Number(u.longitude) : null,
+    locationAddress: u.location_address ? String(u.location_address) : null,
+    locationUpdatedAtIso: u.location_updated_at_iso ? String(u.location_updated_at_iso) : null
   };
 }
 

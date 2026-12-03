@@ -137,7 +137,7 @@ fun UserHomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1.25f)) {
+                        Column(modifier = Modifier.weight(1.3f)) {
                             Text(
                                 text = "B A L A N C E",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -150,19 +150,27 @@ fun UserHomeScreen(
                                 Text(
                                     text = balanceFormatted,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontFamily = LocalFleearnFontFamily.current,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 34.sp,
-                                    modifier = Modifier.testTag("home_authentic_balance")
+                                    fontSize = 31.sp,
+                                    lineHeight = 35.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .testTag("home_authentic_balance")
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = currency.code,
                                     color = FleearnMagentaBright,
-                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontFamily = LocalFleearnFontFamily.current,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
-                                    modifier = Modifier.padding(bottom = 6.dp)
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(bottom = 5.dp)
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
@@ -407,8 +415,8 @@ private fun QuickActionTile(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 11.sp,
-                lineHeight = 13.5.sp,
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 maxLines = 2,

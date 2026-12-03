@@ -46,8 +46,8 @@ import com.example.ui.components.FleearnPinCapableDialog
 import com.example.ui.components.FleearnPinInputField
 import com.example.ui.components.FleearnPrimaryButton
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
+import com.example.ui.theme.LocalFleearnFontFamily
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -165,7 +165,7 @@ fun GoogleAuthenticatorSetupDialog(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = setup.secretBase32,
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
                         )
@@ -265,6 +265,7 @@ fun UserFullEditDialog(
     onRenewPlan: ((String) -> Unit)? = null,
     onSave: (AdminEditUserFullRequest) -> Unit
 ) {
+    val context = LocalContext.current
     val canManagePin = actorRole == UserRole.ADMIN || actorRole == UserRole.SUPER_ADMIN
     var name by remember { mutableStateOf(user.name) }
     var mobile by remember { mutableStateOf(user.mobile) }
@@ -323,7 +324,7 @@ fun UserFullEditDialog(
                 Column(modifier = Modifier.padding(10.dp)) {
                     Text(
                         text = "Current PIN: ${user.adminVisiblePin ?: "---"}",
-                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFamily = LocalFleearnFontFamily.current,
                         fontWeight = FontWeight.Bold,
                         color = FleearnMagentaBright
                     )
@@ -343,6 +344,54 @@ fun UserFullEditDialog(
                 outlinedStyle = true,
                 testTag = "admin_user_new_pin_input"
             )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, LocalFleearnColors.current.glassBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.LocationOn,
+                        contentDescription = null,
+                        tint = FleearnMagentaBright,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text("Live GPS Location", fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
+                }
+                if (user.latitude != null && user.longitude != null) {
+                    val coords = String.format(java.util.Locale.US, "%.5f, %.5f", user.latitude, user.longitude)
+                    Text(
+                        text = user.locationAddress?.takeIf { it.isNotBlank() } ?: coords,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "Coords: $coords" + (user.locationUpdatedAtIso?.takeIf { it.isNotBlank() }?.let { " • Updated: ${it.take(19).replace("T", " ")}" } ?: ""),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                val uri = "geo:${user.latitude},${user.longitude}?q=${user.latitude},${user.longitude}(${android.net.Uri.encode(user.name)})".toUri()
+                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Text("Open in Maps", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Text(
+                        text = "Location not shared yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         OutlinedTextField(
@@ -530,7 +579,8 @@ fun ModeratorEditorDialog(
                     if (isCreate) {
                         onCreateStaff(name.trim(), mobile.trim(), email.trim(), pin, selected.toList(), requireTotp, "")
                     } else {
-                        onUpdatePermissions(existingStaff!!.uid, selected.toList(), requireTotp, pin.takeIf { it.length == 6 }, "")
+                        val staffUid = existingStaff?.uid ?: return@FleearnPrimaryButton
+                        onUpdatePermissions(staffUid, selected.toList(), requireTotp, pin.takeIf { it.length == 6 }, "")
                     }
                 },
                 testTag = "save_moderator_btn"
@@ -1193,7 +1243,7 @@ fun SmmSubmissionsDialog(
                                 Text(
                                     "User: ${sub.userName} (${sub.userUid}) · Reward: ${formatMoney(sub.rewardPriceBdt)}" +
                                         if (sub.moderatorCode.isNotBlank()) " · Code: #${sub.moderatorCode}" else "",
-                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFamily = LocalFleearnFontFamily.current,
                                     style = MaterialTheme.typography.labelSmall
                                 )
                                 sub.entries.forEach { entry ->

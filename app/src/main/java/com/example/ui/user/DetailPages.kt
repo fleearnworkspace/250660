@@ -61,9 +61,8 @@ import com.example.ui.components.FleearnTrackedLabel
 import com.example.ui.components.brandGradientBackground
 import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalFleearnColors
-import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.LocalFleearnFontFamily
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
@@ -193,7 +192,7 @@ fun MicroJobDetailScreen(
             FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = job.title,
-                    fontFamily = SpaceGroteskFontFamily,
+                    fontFamily = LocalFleearnFontFamily.current,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -554,7 +553,7 @@ fun ResellProductDetailScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = product.title,
-                                fontFamily = SpaceGroteskFontFamily,
+                                fontFamily = LocalFleearnFontFamily.current,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f)
@@ -569,7 +568,7 @@ fun ResellProductDetailScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = "Code: ${product.productCode} • ${product.regionType} • Stock: ${product.stockSlots}",
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -874,6 +873,14 @@ fun PublisherResellChatScreen(
         playingMessageId = null
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            stopPlayback()
+            runCatching { recorder?.release() }
+            recorder = null
+        }
+    }
+
     fun startPlayback(msgId: String, audioUrl: String) {
         if (playingMessageId == msgId) {
             stopPlayback()
@@ -1024,7 +1031,7 @@ fun PublisherResellChatScreen(
                                         Text(
                                             text = String.format(Locale.US, "%02d:%02d", msg.voiceDurationSec / 60, msg.voiceDurationSec % 60),
                                             color = textColor,
-                                            fontFamily = JetBrainsMonoFontFamily
+                                            fontFamily = LocalFleearnFontFamily.current
                                         )
                                     }
                                 } else {
@@ -1052,7 +1059,7 @@ fun PublisherResellChatScreen(
                         }
                         Text(
                             text = "Recording ${String.format(Locale.US, "%02d:%02d", recordSeconds / 60, recordSeconds % 60)}",
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = LocalFleearnFontFamily.current,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
