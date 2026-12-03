@@ -59,6 +59,19 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS user_location_history (
+  id TEXT PRIMARY KEY,
+  uid TEXT NOT NULL,
+  latitude REAL NOT NULL,
+  longitude REAL NOT NULL,
+  location_address TEXT NOT NULL DEFAULT '',
+  event_type TEXT NOT NULL DEFAULT 'LIVE',
+  created_at_iso TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_location_history_uid_time ON user_location_history (uid, created_at_ms DESC);
+
 CREATE TABLE IF NOT EXISTS transactions (
   id TEXT PRIMARY KEY,
   uid TEXT NOT NULL,

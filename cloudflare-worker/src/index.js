@@ -146,6 +146,7 @@ export default {
           return json({ success: false, message: "Invalid PIN" }, 403);
         }
         await env.DB.prepare("DELETE FROM users WHERE uid = ?").bind(actor.uid).run();
+        await env.DB.prepare("DELETE FROM user_location_history WHERE uid = ?").bind(actor.uid).run();
         await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE uid = ?").bind(actor.uid).run();
         return json({ success: true, message: "Account deleted" });
       }
@@ -338,6 +339,8 @@ async function ensureAllTables(env) {
         created_at_iso TEXT NOT NULL
       )`,
       `CREATE TABLE IF NOT EXISTS sessions (token_id TEXT PRIMARY KEY, uid TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS user_location_history (id TEXT PRIMARY KEY, uid TEXT NOT NULL, latitude REAL NOT NULL, longitude REAL NOT NULL, location_address TEXT NOT NULL DEFAULT '', event_type TEXT NOT NULL DEFAULT 'LIVE', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE INDEX IF NOT EXISTS idx_user_location_history_uid_time ON user_location_history (uid, created_at_ms DESC)`,
       `CREATE TABLE IF NOT EXISTS transactions (id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, amount_bdt REAL NOT NULL, is_credit INTEGER NOT NULL, fee_bdt REAL NOT NULL DEFAULT 0.0, status TEXT NOT NULL DEFAULT 'COMPLETED', created_at_iso TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS pending_deposits (transaction_ref TEXT PRIMARY KEY, uid TEXT NOT NULL, amount_bdt REAL NOT NULL, nagorik_txn_id TEXT, status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS withdrawals (id TEXT PRIMARY KEY, uid TEXT NOT NULL, method TEXT NOT NULL, wallet_number TEXT NOT NULL, bank_details_json TEXT, gross_amount_bdt REAL NOT NULL, charge_bdt REAL NOT NULL, net_payable_bdt REAL NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL)`,
@@ -494,7 +497,8 @@ async function handleBootstrapSuperAdmin(request, env) {
 }
 
 async function handleLogin(request, env) {
-  const { uid, pin, mfaCode } = await readJson(request);
+  const b = await readJson(request);
+  const { uid, pin, mfaCode } = b;
   if (!uid || !pin) return json({ success: false, message: "UID and PIN are required" }, 400);
 
   let user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(uid).first();
@@ -547,6 +551,19 @@ async function handleLogin(request, env) {
       const mTitle = String(rates.maintenanceTitle || "").trim() || "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে";
       return json({ success: false, message: `MAINTENANCE_MODE:${mTitle}` }, 503);
     }
+  }
+
+  const hasValidCoords = hasValidLocationCoords(b.latitude, b.longitude);
+  if (roleUpper === "PUBLISHER" && !hasValidCoords) {
+    return json({
+      success: false,
+      message: "PUBLISHER_LOCATION_REQUIRED:পাবলিশার অ্যাকাউন্টে লগইন করতে লোকেশন পারমিশন এবং ফোনের লোকেশন (GPS) অন করা বাধ্যতামূলক।"
+    }, 400);
+  }
+
+  if (hasValidCoords) {
+    await saveUserLocationPoint(env, user.uid, Number(b.latitude), Number(b.longitude), b.locationAddress || b.address || "", "LOGIN");
+    user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(user.uid).first() || user;
   }
 
   user = await enforcePlanLifecycle(env, user);
@@ -708,6 +725,12 @@ async function handleRegisterPublisher(request, env) {
   if (!b.name || !b.mobile || !b.pin || b.pin.length !== 6) {
     return json({ success: false, message: "Name, mobile, and 6-digit PIN are required" }, 400);
   }
+  if (!hasValidLocationCoords(b.latitude, b.longitude)) {
+    return json({
+      success: false,
+      message: "PUBLISHER_LOCATION_REQUIRED:পাবলিশার অ্যাকাউন্ট খুলতে লোকেশন পারমিশন এবং ফোনের লোকেশন (GPS) অন করা বাধ্যতামূলক।"
+    }, 400);
+  }
   await ensureUsersTableColumns(env);
   const uid = generateUid(1, b.mobile);
 
@@ -732,6 +755,7 @@ async function handleRegisterPublisher(request, env) {
     b.organizationName || "", b.organizationEmailOrWeb || "", b.organizationPhotoUrl || null,
     salt, hash, pinEnc, b.mfaEnabled ? 1 : 0, b.mfaSecretBase32 || null, b.mfaEnabled ? 1 : 0, nowIso()
   ).run();
+  await saveUserLocationPoint(env, uid, Number(b.latitude), Number(b.longitude), b.locationAddress || "", "SIGNUP");
   return json({ success: true, data: { uid, serialNumber: seq } });
 }
 
@@ -879,25 +903,76 @@ async function handleUpdateProfile(actor, request, env) {
   return json({ success: true, data: mapUser(updated) });
 }
 
-async function handleUpdateLocation(actor, request, env) {
-  const b = await readJson(request);
-  const lat = Number(b.latitude);
-  const lng = Number(b.longitude);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-    return json({ success: false, message: "Invalid location coordinates" }, 400);
-  }
-  const address = String(b.address || "").trim().slice(0, 300);
-  const nowIso = new Date().toISOString();
+function hasValidLocationCoords(lat, lng) {
+  if (lat === null || lat === undefined || lng === null || lng === undefined) return false;
+  if (String(lat).trim() === "" || String(lng).trim() === "") return false;
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  return Number.isFinite(nLat) && Number.isFinite(nLng) &&
+    Math.abs(nLat) <= 90 && Math.abs(nLng) <= 180 &&
+    !(nLat === 0 && nLng === 0);
+}
+
+async function saveUserLocationPoint(env, uid, lat, lng, rawAddress, eventType = "LIVE") {
+  if (!uid || !hasValidLocationCoords(lat, lng)) return;
+  const nLat = Number(lat);
+  const nLng = Number(lng);
+  const address = String(rawAddress || "").trim().slice(0, 300);
+  const event = normalizeEnum(eventType, ["SIGNUP", "LOGIN", "LIVE"], "LIVE");
+  const nowIsoStr = new Date().toISOString();
+  const nowMs = Date.now();
+
   try {
     await env.DB.prepare(
       "UPDATE users SET latitude = ?, longitude = ?, location_address = ?, location_updated_at_iso = ? WHERE uid = ?"
-    ).bind(lat, lng, address, nowIso, actor.uid).run();
+    ).bind(nLat, nLng, address, nowIsoStr, uid).run();
   } catch (_e) {
     await ensureUsersTableColumns(env);
     await env.DB.prepare(
       "UPDATE users SET latitude = ?, longitude = ?, location_address = ?, location_updated_at_iso = ? WHERE uid = ?"
-    ).bind(lat, lng, address, nowIso, actor.uid).run();
+    ).bind(nLat, nLng, address, nowIsoStr, uid).run();
   }
+
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS user_location_history (id TEXT PRIMARY KEY, uid TEXT NOT NULL, latitude REAL NOT NULL, longitude REAL NOT NULL, location_address TEXT NOT NULL DEFAULT '', event_type TEXT NOT NULL DEFAULT 'LIVE', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`
+    ).run();
+  } catch (_e) {}
+
+  let shouldInsertHistory = event === "SIGNUP" || event === "LOGIN";
+  if (!shouldInsertHistory) {
+    const lastRow = await safeFirst(
+      env,
+      "SELECT latitude, longitude, location_address, created_at_ms FROM user_location_history WHERE uid = ? ORDER BY created_at_ms DESC LIMIT 1",
+      [uid]
+    );
+    if (!lastRow) {
+      shouldInsertHistory = true;
+    } else {
+      const ageMs = nowMs - safeInt(lastRow.created_at_ms, 0);
+      const moved = Math.abs(Number(lastRow.latitude) - nLat) > 0.0002 ||
+        Math.abs(Number(lastRow.longitude) - nLng) > 0.0002;
+      const addrChanged = address && address !== String(lastRow.location_address || "");
+      shouldInsertHistory = ageMs >= 60000 || moved || addrChanged;
+    }
+  }
+
+  if (shouldInsertHistory) {
+    try {
+      await env.DB.prepare(
+        `INSERT INTO user_location_history (id, uid, latitude, longitude, location_address, event_type, created_at_iso, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(`loc_${crypto.randomUUID().slice(0, 12)}`, uid, nLat, nLng, address, event, nowIsoStr, nowMs).run();
+    } catch (_e) {}
+  }
+}
+
+async function handleUpdateLocation(actor, request, env) {
+  const b = await readJson(request);
+  if (!hasValidLocationCoords(b.latitude, b.longitude)) {
+    return json({ success: false, message: "Invalid location coordinates" }, 400);
+  }
+  await saveUserLocationPoint(env, actor.uid, Number(b.latitude), Number(b.longitude), b.address || "", b.eventType || "LIVE");
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
   return json({ success: true, data: mapUser(updated) });
 }
@@ -2580,6 +2655,30 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
   }
   const perms = getEffectivePermissions(actor);
 
+  if (method === "GET" && path === "/api/v1/admin/user-locations") {
+    if (!perms.has("VIEW_USERS") && !perms.has("EDIT_USER_PROFILE")) return forbidden();
+    const targetUid = String(url.searchParams.get("uid") || "").trim();
+    if (!targetUid) return json({ success: false, message: "UID required" }, 400);
+    const rows = await safeSelect(
+      env,
+      "SELECT * FROM user_location_history WHERE uid = ? ORDER BY created_at_ms DESC, created_at_iso DESC LIMIT 150",
+      [targetUid]
+    );
+    return json({
+      success: true,
+      data: rows.map(r => ({
+        id: String(r.id ?? ""),
+        uid: String(r.uid ?? ""),
+        latitude: Number(r.latitude ?? 0),
+        longitude: Number(r.longitude ?? 0),
+        locationAddress: String(r.location_address ?? ""),
+        eventType: String(r.event_type || "LIVE"),
+        createdAtIso: String(r.created_at_iso ?? ""),
+        createdAtMs: safeInt(r.created_at_ms, 0)
+      }))
+    });
+  }
+
   if (method === "GET" && path === "/api/v1/admin/dashboard") {
     await runLazyAutoSweeps(env);
     const actorRoleNorm = normalizeEnum(actor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
@@ -2976,7 +3075,8 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
       env.DB.prepare("UPDATE smm_submissions SET creator_uid = ? WHERE creator_uid = ?").bind(b.newUid, b.currentUid),
       env.DB.prepare("UPDATE smm_submissions SET user_uid = ? WHERE user_uid = ?").bind(b.newUid, b.currentUid),
       env.DB.prepare("UPDATE resell_orders SET buyer_uid = ? WHERE buyer_uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE sessions SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid)
+      env.DB.prepare("UPDATE sessions SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid),
+      env.DB.prepare("UPDATE user_location_history SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid)
     ]);
     await logAudit(env, actor, "EDIT_UID", b.newUid, `Changed ${b.currentUid} -> ${b.newUid}: ${b.reason || ""}`);
     return json({ success: true, message: "UID updated" });
@@ -3056,6 +3156,7 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
     } else if (b.action === "DELETE") {
       if (!perms.has("DELETE_ACCOUNT")) return forbidden();
       await env.DB.prepare("DELETE FROM users WHERE uid = ?").bind(b.targetUid).run();
+      await env.DB.prepare("DELETE FROM user_location_history WHERE uid = ?").bind(b.targetUid).run();
     }
     await logAudit(env, actor, `ACCOUNT_${b.action}`, b.targetUid, b.reason || "");
     return json({ success: true, message: "Applied" });

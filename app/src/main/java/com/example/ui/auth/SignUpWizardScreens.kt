@@ -1,5 +1,6 @@
 package com.example.ui.auth
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -39,11 +40,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import com.example.core.crypto.TotpManager
+import com.example.core.location.CapturedUserLocation
+import com.example.core.location.UserLocationManager
 import com.example.domain.model.TeamInfo
 import com.example.ui.admin.TotpQrCodeCanvas
 import com.example.ui.components.FleearnCustomPinKeyboard
@@ -58,6 +64,8 @@ import com.example.ui.theme.FleearnMagentaBright
 import com.example.ui.theme.LocalFleearnColors
 import com.example.ui.theme.LocalFleearnFontFamily
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun SignUpWizardScreen(
@@ -100,7 +108,10 @@ fun SignUpWizardScreen(
         orgPhotoUri: Uri?,
         pin: String,
         mfaEnabled: Boolean,
-        mfaSecretBase32: String?
+        mfaSecretBase32: String?,
+        latitude: Double,
+        longitude: Double,
+        locationAddress: String
     ) -> Unit,
     onProceedToLogin: () -> Unit,
     onClearError: () -> Unit = {}
@@ -198,6 +209,79 @@ fun SignUpWizardScreen(
 
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+
+    var hasPubLocPerm by remember { mutableStateOf(UserLocationManager.hasLocationPermission(context)) }
+    var isPubGpsEnabled by remember { mutableStateOf(UserLocationManager.isDeviceLocationEnabled(context)) }
+    var capturedPubLocation by remember { mutableStateOf<CapturedUserLocation?>(null) }
+    var isCapturingPubLocation by remember { mutableStateOf(false) }
+    var pubLocationError by remember { mutableStateOf<String?>(null) }
+
+    val triggerPubLocationCapture: () -> Unit = {
+        if (!isCapturingPubLocation) {
+            coroutineScope.launch {
+                isCapturingPubLocation = true
+                pubLocationError = null
+                hasPubLocPerm = UserLocationManager.hasLocationPermission(context)
+                isPubGpsEnabled = UserLocationManager.isDeviceLocationEnabled(context)
+                if (!hasPubLocPerm || !isPubGpsEnabled) {
+                    isCapturingPubLocation = false
+                    pubLocationError = if (!hasPubLocPerm) {
+                        "লোকেশন পারমিশন অনুমতি দেওয়া হয়নি।"
+                    } else {
+                        "ফোনের লোকেশন (GPS) বন্ধ আছে। অন করে পুনরায় চেষ্টা করুন।"
+                    }
+                } else {
+                    val loc = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
+                    isCapturingPubLocation = false
+                    if (loc != null) {
+                        capturedPubLocation = loc
+                    } else {
+                        pubLocationError = "GPS লোকেশন পাওয়া যায়নি। ফোনের Location চালু রেখে 'Capture Location' চাপুন।"
+                    }
+                }
+            }
+        }
+    }
+
+    val pubLocationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        hasPubLocPerm = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            UserLocationManager.hasLocationPermission(context)
+        isPubGpsEnabled = UserLocationManager.isDeviceLocationEnabled(context)
+        if (hasPubLocPerm && isPubGpsEnabled) {
+            triggerPubLocationCapture()
+        } else if (!hasPubLocPerm) {
+            pubLocationError = "পাবলিশার অ্যাকাউন্টের জন্য লোকেশন পারমিশন বাধ্যতামূলক।"
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, isPublisher, page) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && isPublisher) {
+                hasPubLocPerm = UserLocationManager.hasLocationPermission(context)
+                isPubGpsEnabled = UserLocationManager.isDeviceLocationEnabled(context)
+                if (page == 7 && hasPubLocPerm && isPubGpsEnabled && capturedPubLocation == null) {
+                    triggerPubLocationCapture()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(page, isPublisher) {
+        if (page == 7 && isPublisher) {
+            hasPubLocPerm = UserLocationManager.hasLocationPermission(context)
+            isPubGpsEnabled = UserLocationManager.isDeviceLocationEnabled(context)
+            if (hasPubLocPerm && isPubGpsEnabled && capturedPubLocation == null) {
+                triggerPubLocationCapture()
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -912,6 +996,125 @@ fun SignUpWizardScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             lineHeight = 20.sp
                         )
+                        if (isPublisher) {
+                            Spacer(Modifier.height(14.dp))
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (capturedPubLocation != null) ext.profitGreen.copy(alpha = 0.10f) else ext.softAccentBg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (capturedPubLocation != null) ext.profitGreen.copy(alpha = 0.45f) else FleearnMagenta.copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (capturedPubLocation != null) Icons.Filled.CheckCircle else Icons.Outlined.MyLocation,
+                                            contentDescription = "Publisher Mandatory Location",
+                                            tint = if (capturedPubLocation != null) ext.profitGreen else FleearnMagentaBright
+                                        )
+                                        Text(
+                                            text = "Publisher Mandatory Location Verification",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = "পাবলিশার অ্যাকাউন্ট খুলতে লোকেশন পারমিশন এবং ফোনের GPS লোকেশন অন করা বাধ্যতামূলক। এডমিন প্যানেল থেকে নিরাপত্তা যাচাইয়ের জন্য এটি সংরক্ষিত থাকবে।",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Permission: ${if (hasPubLocPerm) "Granted" else "Required"} • GPS: ${if (isPubGpsEnabled) "ON" else "OFF"}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (hasPubLocPerm && isPubGpsEnabled) ext.profitGreen else MaterialTheme.colorScheme.error
+                                    )
+                                    capturedPubLocation?.let { loc ->
+                                        val coords = String.format(Locale.US, "%.5f, %.5f", loc.latitude, loc.longitude)
+                                        Text(
+                                            text = "Captured: ${loc.address} ($coords)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = ext.profitGreen
+                                        )
+                                    }
+                                    pubLocationError?.let { msg ->
+                                        Text(
+                                            text = msg,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (!hasPubLocPerm) {
+                                            Button(
+                                                onClick = {
+                                                    pubLocationPermLauncher.launch(
+                                                        arrayOf(
+                                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                                        )
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("signup_pub_grant_loc_btn")
+                                            ) {
+                                                Text("Grant Permission")
+                                            }
+                                            OutlinedButton(
+                                                onClick = { UserLocationManager.openAppSettings(context) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            ) {
+                                                Text("Settings")
+                                            }
+                                        } else if (!isPubGpsEnabled) {
+                                            Button(
+                                                onClick = { UserLocationManager.openLocationSettings(context) },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("signup_pub_enable_gps_btn")
+                                            ) {
+                                                Text("Turn On Phone Location (GPS)")
+                                            }
+                                        } else {
+                                            OutlinedButton(
+                                                enabled = !isCapturingPubLocation,
+                                                onClick = triggerPubLocationCapture,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("signup_pub_capture_loc_btn")
+                                            ) {
+                                                if (isCapturingPubLocation) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(16.dp),
+                                                        strokeWidth = 2.dp
+                                                    )
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text("Capturing GPS Location...")
+                                                } else {
+                                                    Text(if (capturedPubLocation == null) "Capture Live Location" else "Refresh Live Location")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(14.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -928,9 +1131,10 @@ fun SignUpWizardScreen(
                         }
                         Spacer(Modifier.height(18.dp))
                         val use2fa = enableTwoFactor && totpVerified
+                        val publisherLocReady = !isPublisher || (hasPubLocPerm && isPubGpsEnabled && capturedPubLocation != null && !isCapturingPubLocation)
                         FleearnPrimaryButton(
                             text = if (isLoading) "Creating Account..." else "Generate My 10-Digit UID",
-                            enabled = termsAccepted && !isLoading,
+                            enabled = termsAccepted && !isLoading && publisherLocReady,
                             onClick = {
                                 if (!isPublisher) {
                                     onSubmitUser(
@@ -950,26 +1154,35 @@ fun SignUpWizardScreen(
                                         use2fa,
                                         if (use2fa) totpSecret else null
                                     )
+                                    page = 8
                                 } else {
-                                    onSubmitPublisher(
-                                        name.trim(),
-                                        profilePhotoUri,
-                                        mobile.trim(),
-                                        address.trim(),
-                                        email.trim(),
-                                        gender,
-                                        ageText.toIntOrNull() ?: 18,
-                                        country.trim(),
-                                        nidOptional.trim().takeIf { it.isNotEmpty() },
-                                        orgName.trim(),
-                                        orgEmailOrWeb.trim(),
-                                        orgPhotoUri,
-                                        pin,
-                                        use2fa,
-                                        if (use2fa) totpSecret else null
-                                    )
+                                    val loc = capturedPubLocation
+                                    if (loc == null || !UserLocationManager.isLocationReady(context)) {
+                                        pubLocationError = "পাবলিশার একাউন্ট খুলতে লোকেশন অন করা বাধ্যতামূলক।"
+                                    } else {
+                                        onSubmitPublisher(
+                                            name.trim(),
+                                            profilePhotoUri,
+                                            mobile.trim(),
+                                            address.trim(),
+                                            email.trim(),
+                                            gender,
+                                            ageText.toIntOrNull() ?: 18,
+                                            country.trim(),
+                                            nidOptional.trim().takeIf { it.isNotEmpty() },
+                                            orgName.trim(),
+                                            orgEmailOrWeb.trim(),
+                                            orgPhotoUri,
+                                            pin,
+                                            use2fa,
+                                            if (use2fa) totpSecret else null,
+                                            loc.latitude,
+                                            loc.longitude,
+                                            loc.address
+                                        )
+                                        page = 8
+                                    }
                                 }
-                                page = 8
                             },
                             modifier = Modifier.fillMaxWidth(),
                             testTag = "signup_finish_btn"

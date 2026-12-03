@@ -344,7 +344,14 @@ class FleearnRepository(
     suspend fun bootstrapSuperAdmin(req: BootstrapSuperAdminRequest): RepoResult<TotpSetupPayload> =
         safeCall { api.bootstrapSuperAdmin(req) }
 
-    suspend fun login(uid: String, pin: String, mfaCode: String? = null): LoginOutcome {
+    suspend fun login(
+        uid: String,
+        pin: String,
+        mfaCode: String? = null,
+        latitude: Double? = null,
+        longitude: Double? = null,
+        locationAddress: String? = null
+    ): LoginOutcome {
         if (NetworkModule.isUsingPlaceholderBackend()) {
             return when (val res = previewStore.login(uid, pin, mfaCode)) {
                 is PreviewLoginResult.Success -> {
@@ -359,7 +366,7 @@ class FleearnRepository(
                 is PreviewLoginResult.Error -> LoginOutcome.Error(res.message)
             }
         }
-        val result = safeCall { api.login(LoginRequest(uid, pin, mfaCode)) }
+        val result = safeCall { api.login(LoginRequest(uid, pin, mfaCode, latitude, longitude, locationAddress)) }
         return when (result) {
             is RepoResult.Success -> {
                 NetworkModule.currentBearerToken = result.data.token
@@ -495,11 +502,16 @@ class FleearnRepository(
         return res
     }
 
-    suspend fun updateUserLocation(latitude: Double, longitude: Double, address: String): RepoResult<UserProfile> {
+    suspend fun updateUserLocation(
+        latitude: Double,
+        longitude: Double,
+        address: String,
+        eventType: String = "LIVE"
+    ): RepoResult<UserProfile> {
         if (NetworkModule.isUsingPlaceholderBackend()) {
             return RepoResult.Error("Location sync requires live backend.")
         }
-        val res = safeCall { api.updateUserLocation(UpdateLocationRequest(latitude, longitude, address)) }
+        val res = safeCall { api.updateUserLocation(UpdateLocationRequest(latitude, longitude, address, eventType)) }
         if (res is RepoResult.Success) cacheProfile(res.data)
         return res
     }
@@ -1070,6 +1082,13 @@ class FleearnRepository(
             return previewStore.editUserFull(activePreviewUid(), req).toRepoResult()
         }
         return safeCall { api.adminEditUserFull(req) }
+    }
+
+    suspend fun fetchAdminUserLocationHistory(uid: String): RepoResult<List<UserLocationHistoryItem>> {
+        if (NetworkModule.isUsingPlaceholderBackend()) {
+            return RepoResult.Success(emptyList())
+        }
+        return safeCall { api.getAdminUserLocationHistory(uid) }
     }
 
     suspend fun superAdminCreateAdmin(req: SuperAdminCreateStaffRequest): RepoResult<UserProfile> {

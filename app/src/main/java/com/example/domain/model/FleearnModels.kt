@@ -245,6 +245,18 @@ data class UserProfile(
 )
 
 @JsonClass(generateAdapter = true)
+data class UserLocationHistoryItem(
+    val id: String = "",
+    val uid: String = "",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val locationAddress: String = "",
+    val eventType: String = "LIVE",
+    val createdAtIso: String = "",
+    val createdAtMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
 data class CompanyConfig(
     val companyName: String = "Fleearn Bangladesh Ltd.",
     val email: String = "hello.fleearn@yahoo.com",

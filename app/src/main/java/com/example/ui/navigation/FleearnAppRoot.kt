@@ -2,13 +2,20 @@ package com.example.ui.navigation
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,15 +24,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.localization.LocalFleearnStrings
@@ -40,11 +50,13 @@ import com.example.ui.admin.AdminConsoleScreen
 import com.example.ui.auth.*
 import com.example.ui.components.*
 import com.example.ui.publisher.PublisherPanelRoot
+import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
 import com.example.ui.theme.FleearnTheme
 import com.example.ui.theme.LocalFleearnColors
 import com.example.ui.user.*
 import com.example.ui.viewmodel.FleearnViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class AuthRoute {
@@ -77,8 +89,34 @@ fun FleearnAppRoot(
     var addAccountStartUid by remember { mutableStateOf<String?>(null) }
     var openNotificationsDialog by remember { mutableStateOf(false) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
-    var locationPromptedSession by rememberSaveable { mutableStateOf(false) }
+    var showUserPostLoginLocationDialog by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var hasLocationPerm by remember { mutableStateOf(UserLocationManager.hasLocationPermission(context)) }
+    var isDeviceGpsOn by remember { mutableStateOf(UserLocationManager.isDeviceLocationEnabled(context)) }
+    var isSyncingPublisherLocation by remember { mutableStateOf(false) }
+
+    val refreshLocationFlagsAndSync: (Boolean) -> Unit = { forceFresh ->
+        hasLocationPerm = UserLocationManager.hasLocationPermission(context)
+        isDeviceGpsOn = UserLocationManager.isDeviceLocationEnabled(context)
+        val cur = state.currentUser
+        if (cur != null && hasLocationPerm && isDeviceGpsOn) {
+            coroutineScope.launch {
+                if (cur.role == UserRole.PUBLISHER) isSyncingPublisherLocation = true
+                val captured = UserLocationManager.fetchCurrentLocation(context, forceFresh = forceFresh)
+                if (cur.role == UserRole.PUBLISHER) isSyncingPublisherLocation = false
+                if (captured != null) {
+                    viewModel.syncUserLocation(
+                        latitude = captured.latitude,
+                        longitude = captured.longitude,
+                        address = captured.address,
+                        eventType = "LIVE"
+                    )
+                }
+            }
+        }
+    }
 
     val publisherNotificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -92,39 +130,104 @@ fun FleearnAppRoot(
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
             UserLocationManager.hasLocationPermission(context)
-        if (granted && state.currentUser != null) {
-            coroutineScope.launch {
-                val captured = UserLocationManager.fetchCurrentLocation(context)
-                if (captured != null) {
-                    viewModel.syncUserLocation(
-                        latitude = captured.latitude,
-                        longitude = captured.longitude,
-                        address = captured.address
-                    )
+        hasLocationPerm = granted
+        isDeviceGpsOn = UserLocationManager.isDeviceLocationEnabled(context)
+        if (granted && isDeviceGpsOn && state.currentUser != null) {
+            refreshLocationFlagsAndSync(true)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, state.currentUser?.uid, state.currentUser?.role) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowPerm = UserLocationManager.hasLocationPermission(context)
+                val nowGps = UserLocationManager.isDeviceLocationEnabled(context)
+                val becameReady = (!hasLocationPerm || !isDeviceGpsOn) && nowPerm && nowGps
+                hasLocationPerm = nowPerm
+                isDeviceGpsOn = nowGps
+                if (state.currentUser?.role == UserRole.PUBLISHER && becameReady) {
+                    refreshLocationFlagsAndSync(true)
                 }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val nowPerm = UserLocationManager.hasLocationPermission(context)
+                val nowGps = UserLocationManager.isDeviceLocationEnabled(context)
+                val becameReady = (!hasLocationPerm || !isDeviceGpsOn) && nowPerm && nowGps
+                hasLocationPerm = nowPerm
+                isDeviceGpsOn = nowGps
+                if (state.currentUser?.role == UserRole.PUBLISHER && becameReady) {
+                    refreshLocationFlagsAndSync(true)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                addAction(LocationManager.MODE_CHANGED_ACTION)
+            }
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    // Continuous mandatory location guard + periodic Live Location sync (~24s) for Publishers ONLY.
+    LaunchedEffect(state.currentUser?.uid, state.currentUser?.role) {
+        val user = state.currentUser ?: return@LaunchedEffect
+        if (user.role == UserRole.PUBLISHER) {
+            var lastSyncAtMs = 0L
+            while (true) {
+                val nowPerm = UserLocationManager.hasLocationPermission(context)
+                val nowGps = UserLocationManager.isDeviceLocationEnabled(context)
+                hasLocationPerm = nowPerm
+                isDeviceGpsOn = nowGps
+                val nowMs = System.currentTimeMillis()
+                if (nowPerm && nowGps && (lastSyncAtMs == 0L || nowMs - lastSyncAtMs >= 24_000L)) {
+                    lastSyncAtMs = nowMs
+                    val captured = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
+                    if (captured != null) {
+                        viewModel.syncUserLocation(
+                            latitude = captured.latitude,
+                            longitude = captured.longitude,
+                            address = captured.address,
+                            eventType = "LIVE"
+                        )
+                    }
+                }
+                delay(3_000L)
             }
         }
     }
 
-    LaunchedEffect(state.currentUser?.uid) {
-        val user = state.currentUser ?: return@LaunchedEffect
-        if (UserLocationManager.hasLocationPermission(context)) {
-            val captured = UserLocationManager.fetchCurrentLocation(context)
+    // Regular Users: ONLY once after each explicit Login (never on cached app re-entry), and completely optional.
+    LaunchedEffect(state.pendingUserPostLoginLocationUid, state.currentUser?.uid) {
+        val pendingUid = state.pendingUserPostLoginLocationUid
+        val user = state.currentUser
+        if (pendingUid.isNullOrBlank() || user == null || user.uid != pendingUid || user.role != UserRole.USER) {
+            showUserPostLoginLocationDialog = false
+            return@LaunchedEffect
+        }
+        if (UserLocationManager.isLocationReady(context)) {
+            showUserPostLoginLocationDialog = false
+            val captured = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
             if (captured != null) {
                 viewModel.syncUserLocation(
                     latitude = captured.latitude,
                     longitude = captured.longitude,
-                    address = captured.address
+                    address = captured.address,
+                    eventType = "LOGIN"
                 )
             }
-        } else if (!locationPromptedSession && (user.role == UserRole.USER || user.role == UserRole.PUBLISHER)) {
-            locationPromptedSession = true
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
-            )
+            viewModel.dismissUserPostLoginLocationPrompt()
+        } else {
+            showUserPostLoginLocationDialog = true
         }
     }
 
@@ -191,13 +294,18 @@ fun FleearnAppRoot(
                                     statusBanner = state.statusBanner,
                                     serverConnection = state.serverConnection,
                                     pendingTotpSetup = state.pendingTotpSetup,
+                                    pendingPublisherLocationLogin = state.pendingPublisherLocationLogin,
                                     maintenancePopupTitle = null,
                                     biometricAccounts = state.preferences.biometricAccounts,
+                                    savedAccounts = state.savedAccounts,
                                     onRetryServerCheck = viewModel::checkServerConnection,
                                     onBootstrapSuperAdmin = viewModel::bootstrapSuperAdmin,
                                     onBack = { showAddAccountLogin = false },
                                     onLoginSubmit = viewModel::login,
                                     onBiometricLogin = viewModel::loginWithBiometric,
+                                    onRequirePublisherLocation = viewModel::requirePublisherLocationBeforeLogin,
+                                    onCompletePublisherLocationLogin = viewModel::completePendingPublisherLocationLogin,
+                                    onDismissPublisherLocationLogin = viewModel::dismissPendingPublisherLocationLogin,
                                     onShowError = { viewModel.showMessage(it) },
                                     onVerifyInitialTotp = viewModel::verifyInitialTotpAndLogin,
                                     onDismissTotpSetup = viewModel::dismissPendingTotpSetup,
@@ -231,13 +339,18 @@ fun FleearnAppRoot(
                                         statusBanner = state.statusBanner,
                                         serverConnection = state.serverConnection,
                                         pendingTotpSetup = state.pendingTotpSetup,
+                                        pendingPublisherLocationLogin = state.pendingPublisherLocationLogin,
                                         maintenancePopupTitle = null,
                                         biometricAccounts = state.preferences.biometricAccounts,
+                                        savedAccounts = state.savedAccounts,
                                         onRetryServerCheck = viewModel::checkServerConnection,
                                         onBootstrapSuperAdmin = viewModel::bootstrapSuperAdmin,
                                         onBack = { authRoute = AuthRoute.HELLO },
                                         onLoginSubmit = viewModel::login,
                                         onBiometricLogin = viewModel::loginWithBiometric,
+                                        onRequirePublisherLocation = viewModel::requirePublisherLocationBeforeLogin,
+                                        onCompletePublisherLocationLogin = viewModel::completePendingPublisherLocationLogin,
+                                        onDismissPublisherLocationLogin = viewModel::dismissPendingPublisherLocationLogin,
                                         onShowError = { viewModel.showMessage(it) },
                                         onVerifyInitialTotp = viewModel::verifyInitialTotpAndLogin,
                                         onDismissTotpSetup = viewModel::dismissPendingTotpSetup,
@@ -367,6 +480,11 @@ fun FleearnAppRoot(
                                         onInspectTotpSetup = viewModel::inspectTotpSetup,
                                         onRotateTotpSecret = viewModel::rotateTotpSecret,
                                         onDismissTotpInspector = viewModel::dismissTotpInspector,
+                                        userLocationHistory = state.selectedUserLocationHistory,
+                                        locationHistoryUid = state.locationHistoryUid,
+                                        isLoadingLocationHistory = state.isLoadingLocationHistory,
+                                        onLoadUserLocationHistory = viewModel::loadAdminUserLocationHistory,
+                                        onClearUserLocationHistory = viewModel::clearAdminUserLocationHistory,
                                         onLogout = viewModel::logout
                                     )
                                 }
@@ -452,6 +570,31 @@ fun FleearnAppRoot(
                                     }
                                 )
                             }
+                        }
+
+                        val showPublisherLocationBlocker = currentUser != null &&
+                            currentUser.role == UserRole.PUBLISHER &&
+                            (!hasLocationPerm || !isDeviceGpsOn) &&
+                            !showAddAccountLogin
+                        if (showPublisherLocationBlocker) {
+                            BackHandler(enabled = true) { showExitConfirmDialog = true }
+                            PublisherContinuousLocationBlockerOverlay(
+                                hasPermission = hasLocationPerm,
+                                isGpsOn = isDeviceGpsOn,
+                                isSyncing = isSyncingPublisherLocation,
+                                onRequestPermission = {
+                                    locationPermissionLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.ACCESS_FINE_LOCATION,
+                                            Manifest.permission.ACCESS_COARSE_LOCATION
+                                        )
+                                    )
+                                },
+                                onOpenLocationSettings = { UserLocationManager.openLocationSettings(context) },
+                                onOpenAppSettings = { UserLocationManager.openAppSettings(context) },
+                                onRecheck = { refreshLocationFlagsAndSync(true) },
+                                onLogout = viewModel::logout
+                            )
                         }
 
                         SnackbarHost(
@@ -598,9 +741,370 @@ fun FleearnAppRoot(
                         }
                     )
                 }
+
+                if (
+                    showUserPostLoginLocationDialog &&
+                    state.currentUser?.role == UserRole.USER &&
+                    state.pendingUserPostLoginLocationUid == state.currentUser?.uid
+                ) {
+                    UserPostLoginLocationDialog(
+                        onLocationCaptured = { lat, lng, addr ->
+                            viewModel.syncUserLocation(
+                                latitude = lat,
+                                longitude = lng,
+                                address = addr,
+                                eventType = "LOGIN"
+                            )
+                            showUserPostLoginLocationDialog = false
+                            viewModel.dismissUserPostLoginLocationPrompt()
+                        },
+                        onSkip = {
+                            showUserPostLoginLocationDialog = false
+                            viewModel.dismissUserPostLoginLocationPrompt()
+                        }
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun PublisherContinuousLocationBlockerOverlay(
+    hasPermission: Boolean,
+    isGpsOn: Boolean,
+    isSyncing: Boolean,
+    onRequestPermission: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onRecheck: () -> Unit,
+    onLogout: () -> Unit
+) {
+    val ext = LocalFleearnColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.97f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        FleearnLuxuryCard(
+            cornerRadius = 24.dp,
+            contentPadding = PaddingValues(20.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .background(FleearnMagenta.copy(alpha = 0.14f), shape = RoundedCornerShape(18.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.LocationOff,
+                        contentDescription = "Publisher Location Required",
+                        tint = FleearnMagentaBright,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                Text(
+                    text = "Publisher Location Must Be ON",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "পাবলিশার হিসেবে অ্যাপটি ব্যবহার করতে আপনার ফোনের লোকেশন পারমিশন এবং GPS লোকেশন সবসময় চালু রাখা বাধ্যতামূলক। এডমিন লাইভ লোকেশন মনিটরিংয়ের জন্য লোকেশন বন্ধ রাখলে অ্যাপ ব্যবহার করা যাবে না।",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, ext.glassBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Location Permission: ${if (hasPermission) "Granted" else "OFF (Required)"}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (hasPermission) ext.profitGreen else MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = "Phone GPS Location: ${if (isGpsOn) "ON" else "OFF (Required)"}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (isGpsOn) ext.profitGreen else MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+
+                if (!hasPermission) {
+                    FleearnPrimaryButton(
+                        text = "Grant Location Permission",
+                        onClick = onRequestPermission,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "pub_guard_grant_perm_btn"
+                    )
+                    OutlinedButton(
+                        onClick = onOpenAppSettings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("pub_guard_app_settings_btn")
+                    ) {
+                        Text("Open App Settings")
+                    }
+                } else if (!isGpsOn) {
+                    FleearnPrimaryButton(
+                        text = "Turn On Phone Location (GPS)",
+                        onClick = onOpenLocationSettings,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "pub_guard_open_gps_btn"
+                    )
+                }
+
+                OutlinedButton(
+                    enabled = !isSyncing,
+                    onClick = onRecheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("pub_guard_recheck_btn")
+                ) {
+                    Text(if (isSyncing) "Syncing Live Location..." else "Recheck & Resume")
+                }
+
+                TextButton(
+                    onClick = onLogout,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("pub_guard_logout_btn")
+                ) {
+                    Text("Logout", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserPostLoginLocationDialog(
+    onLocationCaptured: (latitude: Double, longitude: Double, address: String) -> Unit,
+    onSkip: () -> Unit
+) {
+    val context = LocalContext.current
+    val ext = LocalFleearnColors.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+
+    var hasPerm by remember { mutableStateOf(UserLocationManager.hasLocationPermission(context)) }
+    var isGpsOn by remember { mutableStateOf(UserLocationManager.isDeviceLocationEnabled(context)) }
+    var isCapturing by remember { mutableStateOf(false) }
+    var permissionDeniedOnce by remember { mutableStateOf(false) }
+    var statusNote by remember { mutableStateOf<String?>(null) }
+
+    val attemptCaptureAndFinish: () -> Unit = {
+        if (!isCapturing) {
+            coroutineScope.launch {
+                isCapturing = true
+                statusNote = null
+                val permNow = UserLocationManager.hasLocationPermission(context)
+                val gpsNow = UserLocationManager.isDeviceLocationEnabled(context)
+                hasPerm = permNow
+                isGpsOn = gpsNow
+                if (permNow && gpsNow) {
+                    val captured = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
+                    isCapturing = false
+                    if (captured != null) {
+                        onLocationCaptured(captured.latitude, captured.longitude, captured.address)
+                    } else {
+                        statusNote = "লোকেশন পাওয়া যায়নি। চাইলে পুনরায় চেষ্টা করুন অথবা Skip করে অ্যাপ ব্যবহার করুন।"
+                    }
+                } else {
+                    isCapturing = false
+                }
+            }
+        }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            UserLocationManager.hasLocationPermission(context)
+        hasPerm = granted
+        isGpsOn = UserLocationManager.isDeviceLocationEnabled(context)
+        if (granted) {
+            permissionDeniedOnce = false
+            if (isGpsOn) {
+                attemptCaptureAndFinish()
+            } else {
+                statusNote = "অনুমতি পাওয়া গেছে। এবার GPS অন করলে লোকেশন সেভ হবে, অথবা Skip করতে পারেন।"
+            }
+        } else {
+            permissionDeniedOnce = true
+            statusNote = "লোকেশন পারমিশন দেওয়া হয়নি। এটি বাধ্যতামূলক নয় — চাইলে Skip করে লোকেশন ছাড়াই অ্যাপ ব্যবহার করতে পারেন।"
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowPerm = UserLocationManager.hasLocationPermission(context)
+                val nowGps = UserLocationManager.isDeviceLocationEnabled(context)
+                val becameReady = (!hasPerm || !isGpsOn) && nowPerm && nowGps
+                hasPerm = nowPerm
+                isGpsOn = nowGps
+                if (becameReady) {
+                    attemptCaptureAndFinish()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isCapturing) onSkip() },
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.MyLocation,
+                contentDescription = "Optional Login Location",
+                tint = FleearnMagentaBright
+            )
+        },
+        title = {
+            Text(
+                text = "Share Login Location",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "লগইনের পর অ্যাডমিনের জন্য আপনার বর্তমান লোকেশন শেয়ার করতে চাইলে একবার লোকেশন অনুমতি দিন। এটি বাধ্যতামূলক নয় — লোকেশন ছাড়াও আপনি স্বাভাবিকভাবে অ্যাপ ব্যবহার করতে পারবেন।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, ext.glassBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Location Permission: ${if (hasPerm) "Allowed" else "Not Allowed (Optional)"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (hasPerm) ext.profitGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Phone GPS: ${if (isGpsOn) "ON" else "OFF (Optional)"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isGpsOn) ext.profitGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                statusNote?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!hasPerm && permissionDeniedOnce) {
+                    TextButton(
+                        onClick = { UserLocationManager.openAppSettings(context) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("user_post_login_loc_settings_btn")
+                    ) {
+                        Text("Open App Settings")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                isCapturing -> {
+                    Button(
+                        enabled = false,
+                        onClick = {},
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Capturing...")
+                    }
+                }
+                !hasPerm -> {
+                    FleearnPrimaryButton(
+                        text = "Allow Location",
+                        onClick = {
+                            permLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        },
+                        testTag = "user_post_login_loc_allow_btn"
+                    )
+                }
+                !isGpsOn -> {
+                    FleearnPrimaryButton(
+                        text = "Turn On GPS",
+                        onClick = { UserLocationManager.openLocationSettings(context) },
+                        testTag = "user_post_login_loc_gps_btn"
+                    )
+                }
+                else -> {
+                    FleearnPrimaryButton(
+                        text = "Share Location",
+                        onClick = attemptCaptureAndFinish,
+                        testTag = "user_post_login_loc_capture_btn"
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !isCapturing,
+                onClick = onSkip,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("user_post_login_loc_skip_btn")
+            ) {
+                Text("Skip")
+            }
+        }
+    )
 }
 
 @Composable

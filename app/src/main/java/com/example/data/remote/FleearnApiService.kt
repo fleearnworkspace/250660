@@ -386,6 +386,9 @@ interface FleearnApiService {
     @POST("api/v1/superadmin/users/edit")
     suspend fun adminEditUserFull(@Body body: AdminEditUserFullRequest): ApiResponse<UserProfile>
 
+    @GET("api/v1/admin/user-locations")
+    suspend fun getAdminUserLocationHistory(@Query("uid") uid: String): ApiResponse<List<UserLocationHistoryItem>>
+
     @POST("api/v1/superadmin/staff/permissions")
     suspend fun updateStaffPermissions(@Body body: AdminUpdateStaffPermissionsRequest): ApiResponse<UserProfile>
 

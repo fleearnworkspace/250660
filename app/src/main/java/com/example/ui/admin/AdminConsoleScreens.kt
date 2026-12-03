@@ -112,6 +112,11 @@ fun AdminConsoleScreen(
     onInspectTotpSetup: (String) -> Unit,
     onRotateTotpSecret: (String, String) -> Unit,
     onDismissTotpInspector: () -> Unit,
+    userLocationHistory: List<UserLocationHistoryItem> = emptyList(),
+    locationHistoryUid: String? = null,
+    isLoadingLocationHistory: Boolean = false,
+    onLoadUserLocationHistory: (String) -> Unit = {},
+    onClearUserLocationHistory: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val role = actor.role
@@ -171,6 +176,7 @@ fun AdminConsoleScreen(
     var showAdjustBalanceDialog by remember { mutableStateOf<String?>(null) }
     var showEditUidDialog by remember { mutableStateOf<String?>(null) }
     var editingUserFull by remember { mutableStateOf<UserProfile?>(null) }
+    var locationHistoryTargetUser by remember { mutableStateOf<UserProfile?>(null) }
     var editingStaffPerms by remember { mutableStateOf<UserProfile?>(null) }
     var showCreateModeratorDialog by remember { mutableStateOf(false) }
 
@@ -572,28 +578,55 @@ fun AdminConsoleScreen(
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Text(
-                                                    text = "Location: $locLabel ($latLngText)",
+                                                    text = "Live: $locLabel ($latLngText)" +
+                                                        (user.locationUpdatedAtIso?.takeIf { it.isNotBlank() }?.let { " • ${it.take(16).replace("T", " ")}" } ?: ""),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
-                                            TextButton(
-                                                onClick = {
-                                                    runCatching {
-                                                        val uri = "geo:${user.latitude},${user.longitude}?q=${user.latitude},${user.longitude}(${Uri.encode(user.name)})".toUri()
-                                                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                TextButton(
+                                                    onClick = {
+                                                        runCatching {
+                                                            val uri = "geo:${user.latitude},${user.longitude}?q=${user.latitude},${user.longitude}(${Uri.encode(user.name)})".toUri()
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                                        }
                                                     }
+                                                ) {
+                                                    Text("Map")
                                                 }
-                                            ) {
-                                                Text("Map")
+                                                TextButton(
+                                                    onClick = {
+                                                        locationHistoryTargetUser = user
+                                                        onLoadUserLocationHistory(user.uid)
+                                                    },
+                                                    modifier = Modifier.testTag("admin_user_loc_history_${user.uid}")
+                                                ) {
+                                                    Text("History")
+                                                }
                                             }
                                         }
                                     } else if (user.role == UserRole.USER || user.role == UserRole.PUBLISHER) {
-                                        Text(
-                                            text = "Location: Not shared yet",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Location: Not shared yet",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    locationHistoryTargetUser = user
+                                                    onLoadUserLocationHistory(user.uid)
+                                                },
+                                                modifier = Modifier.testTag("admin_user_loc_history_${user.uid}")
+                                            ) {
+                                                Text("History")
+                                            }
+                                        }
                                     }
                                     Spacer(Modifier.height(8.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -864,9 +897,15 @@ fun AdminConsoleScreen(
     }
 
     editingUserFull?.let { targetUser ->
+        LaunchedEffect(targetUser.uid) {
+            onLoadUserLocationHistory(targetUser.uid)
+        }
         UserFullEditDialog(
             user = targetUser,
             actorRole = actor.role,
+            locationHistory = if (locationHistoryUid == targetUser.uid) userLocationHistory else emptyList(),
+            isLoadingLocationHistory = isLoadingLocationHistory && locationHistoryUid == targetUser.uid,
+            onRefreshLocationHistory = { onLoadUserLocationHistory(targetUser.uid) },
             onDismiss = { editingUserFull = null },
             onRenewPlan = { planTierName ->
                 editingUserFull = null
@@ -881,6 +920,23 @@ fun AdminConsoleScreen(
             onSave = { req ->
                 editingUserFull = null
                 onEditUserFull(req)
+            }
+        )
+    }
+
+    locationHistoryTargetUser?.let { targetUser ->
+        val freshTarget = dashboard?.users?.firstOrNull { it.uid == targetUser.uid } ?: targetUser
+        UserLocationHistoryDialog(
+            user = freshTarget,
+            history = if (locationHistoryUid == freshTarget.uid) userLocationHistory else emptyList(),
+            isLoading = isLoadingLocationHistory && locationHistoryUid == freshTarget.uid,
+            onRefresh = {
+                onRefresh()
+                onLoadUserLocationHistory(freshTarget.uid)
+            },
+            onDismiss = {
+                locationHistoryTargetUser = null
+                onClearUserLocationHistory()
             }
         )
     }

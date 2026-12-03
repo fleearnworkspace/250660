@@ -3,16 +3,20 @@ package com.example.core.location
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Address
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -34,35 +38,86 @@ object UserLocationManager {
         return fine || coarse
     }
 
+    fun isDeviceLocationEnabled(context: Context): Boolean {
+        val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return false
+        return runCatching { LocationManagerCompat.isLocationEnabled(lm) }.getOrDefault(false)
+    }
+
+    fun isLocationReady(context: Context): Boolean =
+        hasLocationPermission(context) && isDeviceLocationEnabled(context)
+
+    fun openLocationSettings(context: Context) {
+        val opened = runCatching {
+            val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.isSuccess
+        if (!opened) {
+            openAppSettings(context)
+        }
+    }
+
+    fun openAppSettings(context: Context) {
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null)
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    private fun isUsableLocation(location: Location?): Boolean {
+        if (location == null) return false
+        return !(location.latitude == 0.0 && location.longitude == 0.0) &&
+            location.latitude in -90.0..90.0 &&
+            location.longitude in -180.0..180.0
+    }
+
     @SuppressLint("MissingPermission")
-    suspend fun fetchCurrentLocation(context: Context): CapturedUserLocation? {
-        if (!hasLocationPermission(context)) return null
+    suspend fun fetchCurrentLocation(
+        context: Context,
+        forceFresh: Boolean = false
+    ): CapturedUserLocation? {
+        if (!isLocationReady(context)) return null
         val appCtx = context.applicationContext
         val lm = appCtx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
 
         val bestLastKnown = withContext(Dispatchers.IO) {
             runCatching {
-                val providers = listOf(
-                    LocationManager.GPS_PROVIDER,
-                    LocationManager.NETWORK_PROVIDER,
-                    LocationManager.PASSIVE_PROVIDER
-                )
+                val providers = buildList {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        add(LocationManager.FUSED_PROVIDER)
+                    }
+                    add(LocationManager.GPS_PROVIDER)
+                    add(LocationManager.NETWORK_PROVIDER)
+                    add(LocationManager.PASSIVE_PROVIDER)
+                }
                 providers.mapNotNull { provider ->
                     runCatching {
                         if (lm.isProviderEnabled(provider)) lm.getLastKnownLocation(provider) else null
                     }.getOrNull()
-                }.maxByOrNull { it.time }
+                }
+                    .filter(::isUsableLocation)
+                    .maxByOrNull { it.time }
             }.getOrNull()
         }
 
+        val maxAgeMs = if (forceFresh) 30_000L else 3 * 60_000L
         val freshEnough = bestLastKnown != null &&
-            (System.currentTimeMillis() - bestLastKnown.time) <= 3 * 60 * 1000L
+            (System.currentTimeMillis() - bestLastKnown.time) <= maxAgeMs
 
         val location = if (freshEnough) {
             bestLastKnown
         } else {
-            requestFreshSingleLocation(lm) ?: bestLastKnown
+            requestFreshSingleLocation(lm)?.takeIf(::isUsableLocation) ?: bestLastKnown
         } ?: return null
+
+        if (!isUsableLocation(location)) return null
 
         val resolvedAddress = reverseGeocodeAddress(appCtx, location.latitude, location.longitude)
         return CapturedUserLocation(
@@ -74,17 +129,27 @@ object UserLocationManager {
 
     @SuppressLint("MissingPermission")
     private suspend fun requestFreshSingleLocation(lm: LocationManager): Location? {
-        val provider = listOf(
-            LocationManager.NETWORK_PROVIDER,
-            LocationManager.GPS_PROVIDER
-        ).firstOrNull { p -> runCatching { lm.isProviderEnabled(p) }.getOrDefault(false) } ?: return null
+        val candidateProviders = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            add(LocationManager.GPS_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
+        }.filter { p -> runCatching { lm.isProviderEnabled(p) }.getOrDefault(false) }
 
-        return withTimeoutOrNull(6500L) {
+        if (candidateProviders.isEmpty()) return null
+
+        return withTimeoutOrNull(7500L) {
             suspendCancellableCoroutine { cont ->
-                val listener = object : LocationListener {
+                var settled = false
+                lateinit var listener: LocationListener
+                listener = object : LocationListener {
                     override fun onLocationChanged(location: Location) {
-                        runCatching { lm.removeUpdates(this) }
-                        if (cont.isActive) cont.resume(location)
+                        if (!settled && isUsableLocation(location)) {
+                            settled = true
+                            runCatching { lm.removeUpdates(this) }
+                            if (cont.isActive) cont.resume(location)
+                        }
                     }
 
                     @Deprecated("Deprecated in API 29")
@@ -92,19 +157,26 @@ object UserLocationManager {
                     override fun onProviderEnabled(provider: String) {}
                     override fun onProviderDisabled(provider: String) {}
                 }
-                val requested = runCatching {
-                    lm.requestLocationUpdates(
-                        provider,
-                        0L,
-                        0f,
-                        listener,
-                        Looper.getMainLooper()
-                    )
-                }.isSuccess
-                if (!requested && cont.isActive) {
+
+                var anyRegistered = false
+                for (provider in candidateProviders) {
+                    val requested = runCatching {
+                        lm.requestLocationUpdates(
+                            provider,
+                            0L,
+                            0f,
+                            listener,
+                            Looper.getMainLooper()
+                        )
+                    }.isSuccess
+                    if (requested) anyRegistered = true
+                }
+
+                if (!anyRegistered && cont.isActive) {
                     cont.resume(null)
                     return@suspendCancellableCoroutine
                 }
+
                 cont.invokeOnCancellation {
                     runCatching { lm.removeUpdates(listener) }
                 }

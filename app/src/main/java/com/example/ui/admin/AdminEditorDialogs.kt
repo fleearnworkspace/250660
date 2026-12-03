@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -261,6 +263,9 @@ fun GoogleAuthenticatorSetupDialog(
 fun UserFullEditDialog(
     user: UserProfile,
     actorRole: UserRole = UserRole.MODERATOR,
+    locationHistory: List<UserLocationHistoryItem> = emptyList(),
+    isLoadingLocationHistory: Boolean = false,
+    onRefreshLocationHistory: () -> Unit = {},
     onDismiss: () -> Unit,
     onRenewPlan: ((String) -> Unit)? = null,
     onSave: (AdminEditUserFullRequest) -> Unit
@@ -390,6 +395,51 @@ fun UserFullEditDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Old & Activity Locations (${locationHistory.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TextButton(
+                        onClick = onRefreshLocationHistory,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("Refresh")
+                    }
+                }
+                when {
+                    isLoadingLocationHistory -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("Loading location history...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    locationHistory.isEmpty() -> {
+                        Text(
+                            text = "No past location history recorded yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    else -> {
+                        locationHistory.take(15).forEach { item ->
+                            LocationHistoryRowCard(
+                                item = item,
+                                userName = user.name
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1728,4 +1778,241 @@ fun AudioTrackEditorDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
+
+@Composable
+internal fun LocationHistoryRowCard(
+    item: UserLocationHistoryItem,
+    userName: String
+) {
+    val context = LocalContext.current
+    val ext = LocalFleearnColors.current
+    val coords = String.format(Locale.US, "%.5f, %.5f", item.latitude, item.longitude)
+    val eventUpper = item.eventType.uppercase(Locale.US)
+    val badgeColor = when (eventUpper) {
+        "SIGNUP" -> ext.goldAccent
+        "LOGIN" -> FleearnMagentaBright
+        else -> ext.profitGreen
+    }
+    val timeLabel = item.createdAtIso.takeIf { it.isNotBlank() }?.take(19)?.replace("T", " ")
+        ?: if (item.createdAtMs > 0L) {
+            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date(item.createdAtMs))
+        } else {
+            ""
+        }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, ext.glassBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeColor.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = eventUpper,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (timeLabel.isNotBlank()) {
+                        Text(
+                            text = timeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = item.locationAddress.ifBlank { coords },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = coords,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            TextButton(
+                onClick = {
+                    runCatching {
+                        val uri = "geo:${item.latitude},${item.longitude}?q=${item.latitude},${item.longitude}(${Uri.encode("$userName [$eventUpper]")})".toUri()
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    }
+                },
+                modifier = Modifier.testTag("loc_history_map_${item.id}")
+            ) {
+                Text("Map")
+            }
+        }
+    }
+}
+
+@Composable
+fun UserLocationHistoryDialog(
+    user: UserProfile,
+    history: List<UserLocationHistoryItem>,
+    isLoading: Boolean,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val ext = LocalFleearnColors.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.MyLocation,
+                contentDescription = "Location Activity History",
+                tint = FleearnMagentaBright
+            )
+        },
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${user.name} (${user.role.name})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "UID: ${user.uid} • Live & Activity Locations",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.testTag("admin_loc_history_refresh_btn")
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh Location History")
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ext.profitGreen.copy(alpha = 0.09f),
+                    border = BorderStroke(1.dp, ext.profitGreen.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "CURRENT LIVE LOCATION",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = ext.profitGreen
+                        )
+                        if (user.latitude != null && user.longitude != null) {
+                            val coords = String.format(Locale.US, "%.5f, %.5f", user.latitude, user.longitude)
+                            Text(
+                                text = user.locationAddress?.takeIf { it.isNotBlank() } ?: coords,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Coords: $coords" + (user.locationUpdatedAtIso?.takeIf { it.isNotBlank() }?.let { " • ${it.take(19).replace("T", " ")}" } ?: ""),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = {
+                                    runCatching {
+                                        val uri = "geo:${user.latitude},${user.longitude}?q=${user.latitude},${user.longitude}(${Uri.encode("${user.name} Live")})".toUri()
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Text("Open Live Map", fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            Text(
+                                text = "No live location captured yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Old, Login, Signup & Activity History (${history.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+
+                when {
+                    isLoading -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Loading history...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    history.isEmpty() -> {
+                        Text(
+                            text = "No activity location logs stored yet for this account.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(history, key = { it.id.ifBlank { "${it.createdAtMs}_${it.latitude}_${it.longitude}" } }) { item ->
+                                LocationHistoryRowCard(
+                                    item = item,
+                                    userName = user.name
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            FleearnPrimaryButton(
+                text = "Close",
+                onClick = onDismiss,
+                testTag = "admin_loc_history_close_btn"
+            )
+        }
+    )
+}
+
 

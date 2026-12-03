@@ -42,6 +42,13 @@ data class PendingTotpLoginState(
     val pin: String
 )
 
+data class PendingPublisherLocationLoginState(
+    val uid: String,
+    val pin: String? = null,
+    val mfaCode: String? = null,
+    val isBiometric: Boolean = false
+)
+
 sealed interface ServerConnectionState {
     data object Checking : ServerConnectionState
     data class LiveReady(
@@ -112,7 +119,12 @@ data class FleearnUiState(
     val isInternetConnected: Boolean = true,
     val isPreparingDeposit: Boolean = false,
     val adminBusySection: String? = null,
-    val isAdminRefreshing: Boolean = false
+    val isAdminRefreshing: Boolean = false,
+    val pendingPublisherLocationLogin: PendingPublisherLocationLoginState? = null,
+    val pendingUserPostLoginLocationUid: String? = null,
+    val selectedUserLocationHistory: List<UserLocationHistoryItem> = emptyList(),
+    val locationHistoryUid: String? = null,
+    val isLoadingLocationHistory: Boolean = false
 ) {
     val language: AppLanguage get() = AppLanguage.fromCode(preferences.languageCode)
     val currency: AppCurrency get() = AppCurrency.fromCode(preferences.currencyCode)
@@ -193,6 +205,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                             preferences = prefs,
                             savedAccounts = parsedSaved,
                             currentUser = null,
+                            pendingUserPostLoginLocationUid = null,
                             adminDashboard = null,
                             publisherDashboard = null,
                             activeGroupInfo = null
@@ -245,10 +258,15 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun syncUserLocation(latitude: Double, longitude: Double, address: String) {
+    fun syncUserLocation(
+        latitude: Double,
+        longitude: Double,
+        address: String,
+        eventType: String = "LIVE"
+    ) {
         if (_uiState.value.currentUser == null) return
         viewModelScope.launch {
-            val res = repository.updateUserLocation(latitude, longitude, address)
+            val res = repository.updateUserLocation(latitude, longitude, address, eventType)
             if (res is RepoResult.Success) {
                 _uiState.update { it.copy(currentUser = res.data) }
             }
@@ -600,12 +618,27 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(maintenancePopupTitle = null) }
     }
 
-    fun login(uid: String, pin: String, mfaCode: String? = null) {
+    fun login(
+        uid: String,
+        pin: String,
+        mfaCode: String? = null,
+        latitude: Double? = null,
+        longitude: Double? = null,
+        locationAddress: String? = null
+    ) {
         val cleanUid = uid.trim()
         val cleanPin = pin.trim()
+        val cleanMfa = mfaCode?.trim()?.takeIf { it.isNotEmpty() }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorBanner = null, statusBanner = null, maintenancePopupTitle = null) }
-            when (val res = repository.login(cleanUid, cleanPin, mfaCode?.trim()?.takeIf { it.isNotEmpty() })) {
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    errorBanner = null,
+                    statusBanner = null,
+                    maintenancePopupTitle = null
+                )
+            }
+            when (val res = repository.login(cleanUid, cleanPin, cleanMfa, latitude, longitude, locationAddress)) {
                 is LoginOutcome.Authenticated -> {
                     sessionVerifiedPin = cleanPin
                     val profile = res.session.profile
@@ -629,6 +662,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                                 myResellOrders = emptyList(),
                                 activeGroupInfo = null,
                                 pendingTotpSetup = null,
+                                pendingPublisherLocationLogin = null,
+                                pendingUserPostLoginLocationUid = if (profile.role == UserRole.USER) profile.uid else null,
                                 maintenancePopupTitle = null,
                                 statusBanner = res.message ?: "Welcome back, ${profile.name}"
                             )
@@ -640,13 +675,27 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
+                            pendingPublisherLocationLogin = null,
                             pendingTotpSetup = PendingTotpLoginState(res.setup, cleanPin),
                             statusBanner = "Link Google Authenticator to activate Admin access."
                         )
                     }
                 }
                 is LoginOutcome.Error -> {
-                    if (res.message.contains("MAINTENANCE_MODE:")) {
+                    if (res.message.contains("PUBLISHER_LOCATION_REQUIRED:")) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorBanner = null,
+                                pendingPublisherLocationLogin = PendingPublisherLocationLoginState(
+                                    uid = cleanUid,
+                                    pin = cleanPin,
+                                    mfaCode = cleanMfa,
+                                    isBiometric = false
+                                )
+                            )
+                        }
+                    } else if (res.message.contains("MAINTENANCE_MODE:")) {
                         val title = res.message.substringAfter("MAINTENANCE_MODE:")
                             .trim()
                             .ifBlank { "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে" }
@@ -654,19 +703,33 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                             it.copy(
                                 isLoading = false,
                                 errorBanner = null,
+                                pendingPublisherLocationLogin = null,
                                 maintenancePopupTitle = title
                             )
                         }
                     } else {
-                        _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                pendingPublisherLocationLogin = null,
+                                errorBanner = res.message
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    fun loginWithBiometric(targetUid: String, mfaCode: String? = null) {
+    fun loginWithBiometric(
+        targetUid: String,
+        mfaCode: String? = null,
+        latitude: Double? = null,
+        longitude: Double? = null,
+        locationAddress: String? = null
+    ) {
         val cleanUid = targetUid.trim()
+        val cleanMfa = mfaCode?.trim()?.takeIf { it.isNotEmpty() }
         val encrypted = _uiState.value.preferences.biometricEncryptedPins[cleanUid]
         val decryptedPin = BiometricAuthManager.decryptPin(encrypted)
         if (decryptedPin.isNullOrBlank() || decryptedPin.length != 6) {
@@ -675,8 +738,15 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorBanner = null, statusBanner = null, maintenancePopupTitle = null) }
-            when (val res = repository.login(cleanUid, decryptedPin, mfaCode?.trim()?.takeIf { it.isNotEmpty() })) {
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    errorBanner = null,
+                    statusBanner = null,
+                    maintenancePopupTitle = null
+                )
+            }
+            when (val res = repository.login(cleanUid, decryptedPin, cleanMfa, latitude, longitude, locationAddress)) {
                 is LoginOutcome.Authenticated -> {
                     val profile = res.session.profile
                     val isActivePremium = profile.activePlan == PlanTier.PREMIUM && !profile.planExpired
@@ -688,6 +758,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                             it.copy(
                                 isLoading = false,
                                 currentUser = null,
+                                pendingPublisherLocationLogin = null,
                                 errorBanner = "Biometric Login শুধু সক্রিয় Premium প্ল্যান ইউজারদের জন্য। আপনার Premium প্ল্যান সক্রিয় নয়, তাই PIN দিয়ে লগইন করুন।"
                             )
                         }
@@ -709,6 +780,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                                 myResellOrders = emptyList(),
                                 activeGroupInfo = null,
                                 pendingTotpSetup = null,
+                                pendingPublisherLocationLogin = null,
+                                pendingUserPostLoginLocationUid = if (profile.role == UserRole.USER) profile.uid else null,
                                 maintenancePopupTitle = null,
                                 statusBanner = "Biometric Login সফল হয়েছে! স্বাগতম, ${profile.name}"
                             )
@@ -720,25 +793,103 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
+                            pendingPublisherLocationLogin = null,
                             pendingTotpSetup = PendingTotpLoginState(res.setup, decryptedPin),
                             statusBanner = "Link Google Authenticator to activate Admin access."
                         )
                     }
                 }
                 is LoginOutcome.Error -> {
-                    if (res.message.contains("MAINTENANCE_MODE:")) {
+                    if (res.message.contains("PUBLISHER_LOCATION_REQUIRED:")) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorBanner = null,
+                                pendingPublisherLocationLogin = PendingPublisherLocationLoginState(
+                                    uid = cleanUid,
+                                    pin = null,
+                                    mfaCode = cleanMfa,
+                                    isBiometric = true
+                                )
+                            )
+                        }
+                    } else if (res.message.contains("MAINTENANCE_MODE:")) {
                         val title = res.message.substringAfter("MAINTENANCE_MODE:")
                             .trim()
                             .ifBlank { "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে" }
                         _uiState.update {
-                            it.copy(isLoading = false, errorBanner = null, maintenancePopupTitle = title)
+                            it.copy(
+                                isLoading = false,
+                                errorBanner = null,
+                                pendingPublisherLocationLogin = null,
+                                maintenancePopupTitle = title
+                            )
                         }
                     } else {
-                        _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                pendingPublisherLocationLogin = null,
+                                errorBanner = res.message
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    fun requirePublisherLocationBeforeLogin(
+        uid: String,
+        pin: String?,
+        mfaCode: String?,
+        isBiometric: Boolean
+    ) {
+        _uiState.update {
+            it.copy(
+                pendingPublisherLocationLogin = PendingPublisherLocationLoginState(
+                    uid = uid.trim(),
+                    pin = pin?.trim(),
+                    mfaCode = mfaCode?.trim()?.takeIf { c -> c.isNotEmpty() },
+                    isBiometric = isBiometric
+                )
+            )
+        }
+    }
+
+    fun completePendingPublisherLocationLogin(
+        latitude: Double,
+        longitude: Double,
+        locationAddress: String
+    ) {
+        val pending = _uiState.value.pendingPublisherLocationLogin ?: return
+        _uiState.update { it.copy(pendingPublisherLocationLogin = null) }
+        if (pending.isBiometric) {
+            loginWithBiometric(
+                targetUid = pending.uid,
+                mfaCode = pending.mfaCode,
+                latitude = latitude,
+                longitude = longitude,
+                locationAddress = locationAddress
+            )
+        } else {
+            login(
+                uid = pending.uid,
+                pin = pending.pin.orEmpty(),
+                mfaCode = pending.mfaCode,
+                latitude = latitude,
+                longitude = longitude,
+                locationAddress = locationAddress
+            )
+        }
+    }
+
+    fun dismissPendingPublisherLocationLogin() {
+        _uiState.update { it.copy(pendingPublisherLocationLogin = null) }
+    }
+
+    fun dismissUserPostLoginLocationPrompt() {
+        _uiState.update { it.copy(pendingUserPostLoginLocationUid = null) }
     }
 
     fun enableBiometricForCurrentUser(pin: String) {
@@ -815,6 +966,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                             myResellOrders = emptyList(),
                             activeGroupInfo = null,
                             currentUser = res.data.profile,
+                            pendingUserPostLoginLocationUid = if (res.data.profile.role == UserRole.USER) res.data.profile.uid else null,
                             statusBanner = "Google Authenticator verified & linked!"
                         )
                     }
@@ -906,7 +1058,10 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         orgPhotoUri: Uri?,
         pin: String,
         mfaEnabled: Boolean = false,
-        mfaSecretBase32: String? = null
+        mfaSecretBase32: String? = null,
+        latitude: Double,
+        longitude: Double,
+        locationAddress: String
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorBanner = null, generatedUidResult = null) }
@@ -945,7 +1100,10 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 organizationPhotoUrl = orgPhotoUrl,
                 pin = pin,
                 mfaEnabled = mfaEnabled,
-                mfaSecretBase32 = mfaSecretBase32?.takeIf { mfaEnabled && it.isNotBlank() }
+                mfaSecretBase32 = mfaSecretBase32?.takeIf { mfaEnabled && it.isNotBlank() },
+                latitude = latitude,
+                longitude = longitude,
+                locationAddress = locationAddress
             )
             when (val res = repository.registerPublisher(req)) {
                 is RepoResult.Success -> {
@@ -955,7 +1113,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update { it.copy(isLoading = false, generatedUidResult = uid) }
                 }
                 is RepoResult.Error -> {
-                    _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+                    val cleanMsg = res.message.substringAfter("PUBLISHER_LOCATION_REQUIRED:").trim()
+                    _uiState.update { it.copy(isLoading = false, errorBanner = cleanMsg) }
                 }
             }
         }
@@ -1991,6 +2150,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     incomingSfuCall = null,
                     incomingP2pCall = null,
                     activePeerLookup = null,
+                    pendingUserPostLoginLocationUid = null,
                     statusBanner = "Logged out safely."
                 )
             }
@@ -2012,6 +2172,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     myResellOrders = emptyList(),
                     activeGroupMessages = emptyList(),
                     activeGroupInfo = null,
+                    pendingUserPostLoginLocationUid = null,
                     statusBanner = "অ্যাকাউন্ট সুইচ করা হয়েছে (${entry.name})"
                 )
             }
@@ -2047,6 +2208,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                             myResellOrders = emptyList(),
                             activeGroupMessages = emptyList(),
                             activeGroupInfo = null,
+                            pendingUserPostLoginLocationUid = null,
                             statusBanner = "Account deleted permanently."
                         )
                     }
@@ -2841,6 +3003,40 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 "User ${u?.uid ?: req.targetUid} updated."
             }
         )
+    }
+
+    fun loadAdminUserLocationHistory(uid: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingLocationHistory = true,
+                    locationHistoryUid = uid,
+                    selectedUserLocationHistory = if (it.locationHistoryUid == uid) it.selectedUserLocationHistory else emptyList()
+                )
+            }
+            when (val res = repository.fetchAdminUserLocationHistory(uid)) {
+                is RepoResult.Success -> _uiState.update {
+                    it.copy(
+                        isLoadingLocationHistory = false,
+                        locationHistoryUid = uid,
+                        selectedUserLocationHistory = res.data
+                    )
+                }
+                is RepoResult.Error -> _uiState.update {
+                    it.copy(isLoadingLocationHistory = false, errorBanner = res.message)
+                }
+            }
+        }
+    }
+
+    fun clearAdminUserLocationHistory() {
+        _uiState.update {
+            it.copy(
+                isLoadingLocationHistory = false,
+                locationHistoryUid = null,
+                selectedUserLocationHistory = emptyList()
+            )
+        }
     }
 
     fun upsertMicroJob(req: AdminUpsertJobRequest) {

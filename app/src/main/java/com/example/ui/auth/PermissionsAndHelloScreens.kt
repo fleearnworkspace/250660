@@ -1,6 +1,9 @@
 package com.example.ui.auth
 
+import android.Manifest
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,13 +46,19 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.LocalAppCurrency
 import com.example.core.localization.LocalAppLanguage
 import com.example.core.localization.LocalFleearnStrings
+import com.example.core.location.UserLocationManager
 import com.example.core.security.BiometricAuthManager
 import com.example.data.local.BiometricAccountEntry
+import com.example.domain.model.SavedAccountEntry
+import com.example.domain.model.UserRole
 import com.example.ui.admin.GoogleAuthenticatorSetupDialog
 import com.example.ui.components.FleearnCompanyFooter
 import com.example.ui.components.FleearnCustomPinKeyboard
@@ -63,6 +72,8 @@ import com.example.ui.components.brandGradientBackground
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.FleearnMagenta
 import com.example.ui.theme.FleearnMagentaBright
+import com.example.ui.viewmodel.PendingPublisherLocationLoginState
+import kotlinx.coroutines.launch
 import com.example.ui.theme.LocalFleearnColors
 import com.example.ui.theme.LocalFleearnFontFamily
 import com.example.ui.theme.ProfitGreen
@@ -566,13 +577,31 @@ fun LoginScreen(
     statusBanner: String?,
     serverConnection: ServerConnectionState = ServerConnectionState.Checking,
     pendingTotpSetup: PendingTotpLoginState? = null,
+    pendingPublisherLocationLogin: PendingPublisherLocationLoginState? = null,
     maintenancePopupTitle: String? = null,
     biometricAccounts: List<BiometricAccountEntry> = emptyList(),
+    savedAccounts: List<SavedAccountEntry> = emptyList(),
     onRetryServerCheck: () -> Unit = {},
     onBootstrapSuperAdmin: (pin: String, name: String, email: String) -> Unit = { _, _, _ -> },
     onBack: () -> Unit,
-    onLoginSubmit: (uid: String, pin: String, mfaCode: String?) -> Unit,
-    onBiometricLogin: (uid: String, mfaCode: String?) -> Unit = { _, _ -> },
+    onLoginSubmit: (
+        uid: String,
+        pin: String,
+        mfaCode: String?,
+        latitude: Double?,
+        longitude: Double?,
+        locationAddress: String?
+    ) -> Unit,
+    onBiometricLogin: (
+        uid: String,
+        mfaCode: String?,
+        latitude: Double?,
+        longitude: Double?,
+        locationAddress: String?
+    ) -> Unit = { _, _, _, _, _ -> },
+    onRequirePublisherLocation: (uid: String, pin: String?, mfaCode: String?, isBiometric: Boolean) -> Unit = { _, _, _, _ -> },
+    onCompletePublisherLocationLogin: (latitude: Double, longitude: Double, locationAddress: String) -> Unit = { _, _, _ -> },
+    onDismissPublisherLocationLogin: () -> Unit = {},
     onShowError: (String) -> Unit = {},
     onVerifyInitialTotp: (String) -> Unit = {},
     onDismissTotpSetup: () -> Unit = {},
@@ -583,6 +612,7 @@ fun LoginScreen(
     val strings = LocalFleearnStrings.current
     val ext = LocalFleearnColors.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
 
     var uid by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
@@ -591,10 +621,57 @@ fun LoginScreen(
     var showForgotDialog by remember { mutableStateOf(false) }
     var showClaimSuperAdminDialog by remember { mutableStateOf(false) }
     var isPinKeypadActive by remember { mutableStateOf(false) }
+    var isCapturingKnownPubLocation by remember { mutableStateOf(false) }
     val mfaFocusRequester = remember { FocusRequester() }
     val canBiometricOnDevice = remember(context) { BiometricAuthManager.isAvailable(context) }
     var selectedBioUid by remember(biometricAccounts) {
         mutableStateOf(biometricAccounts.firstOrNull()?.uid.orEmpty())
+    }
+
+    val performLogin: (targetUid: String, targetPin: String, targetMfa: String?) -> Unit = { tUid, tPin, tMfa ->
+        val cleanUid = tUid.trim()
+        val isKnownPublisher = savedAccounts.any { it.uid == cleanUid && it.role == UserRole.PUBLISHER }
+        if (isKnownPublisher) {
+            if (!UserLocationManager.isLocationReady(context)) {
+                onRequirePublisherLocation(cleanUid, tPin, tMfa, false)
+            } else {
+                coroutineScope.launch {
+                    isCapturingKnownPubLocation = true
+                    val loc = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
+                    isCapturingKnownPubLocation = false
+                    if (loc != null) {
+                        onLoginSubmit(cleanUid, tPin, tMfa, loc.latitude, loc.longitude, loc.address)
+                    } else {
+                        onRequirePublisherLocation(cleanUid, tPin, tMfa, false)
+                    }
+                }
+            }
+        } else {
+            onLoginSubmit(cleanUid, tPin, tMfa, null, null, null)
+        }
+    }
+
+    val performBiometricLogin: (targetUid: String, targetMfa: String?) -> Unit = { tUid, tMfa ->
+        val cleanUid = tUid.trim()
+        val isKnownPublisher = savedAccounts.any { it.uid == cleanUid && it.role == UserRole.PUBLISHER }
+        if (isKnownPublisher) {
+            if (!UserLocationManager.isLocationReady(context)) {
+                onRequirePublisherLocation(cleanUid, null, tMfa, true)
+            } else {
+                coroutineScope.launch {
+                    isCapturingKnownPubLocation = true
+                    val loc = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
+                    isCapturingKnownPubLocation = false
+                    if (loc != null) {
+                        onBiometricLogin(cleanUid, tMfa, loc.latitude, loc.longitude, loc.address)
+                    } else {
+                        onRequirePublisherLocation(cleanUid, null, tMfa, true)
+                    }
+                }
+            }
+        } else {
+            onBiometricLogin(cleanUid, tMfa, null, null, null)
+        }
     }
 
     BackHandler {
@@ -828,12 +905,17 @@ fun LoginScreen(
                 }
 
                 Spacer(Modifier.height(10.dp))
+                val loginBusy = isLoading || isCapturingKnownPubLocation
                 FleearnPrimaryButton(
-                    text = if (isLoading) "Authenticating..." else strings.loginTitle,
-                    enabled = !isLoading && uid.length == 10 && pin.length == 6,
+                    text = when {
+                        isCapturingKnownPubLocation -> "Verifying GPS Location..."
+                        isLoading -> "Authenticating..."
+                        else -> strings.loginTitle
+                    },
+                    enabled = !loginBusy && uid.length == 10 && pin.length == 6,
                     onClick = {
                         isPinKeypadActive = false
-                        onLoginSubmit(uid, pin, mfaCode.takeIf { showMfaField && it.isNotBlank() })
+                        performLogin(uid, pin, mfaCode.takeIf { showMfaField && it.isNotBlank() })
                     },
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "login_submit_btn"
@@ -863,7 +945,7 @@ fun LoginScreen(
                         Spacer(Modifier.height(6.dp))
                     }
                     OutlinedButton(
-                        enabled = !isLoading,
+                        enabled = !loginBusy,
                         onClick = {
                             isPinKeypadActive = false
                             val target = matchedBio
@@ -873,7 +955,7 @@ fun LoginScreen(
                                 title = "Biometric Login (Premium)",
                                 subtitle = "UID ${target.uid} (${target.name}) লগইন করতে ফিঙ্গারপ্রিন্ট দিন",
                                 onSuccess = {
-                                    onBiometricLogin(target.uid, mfaCode.takeIf { showMfaField && it.isNotBlank() })
+                                    performBiometricLogin(target.uid, mfaCode.takeIf { showMfaField && it.isNotBlank() })
                                 },
                                 onError = onShowError
                             )
@@ -927,8 +1009,8 @@ fun LoginScreen(
                     isPinKeypadActive = false
                     if (showMfaField) {
                         runCatching { mfaFocusRequester.requestFocus() }
-                    } else if (!isLoading && uid.length == 10 && pin.length == 6) {
-                        onLoginSubmit(uid, pin, null)
+                    } else if (!isLoading && !isCapturingKnownPubLocation && uid.length == 10 && pin.length == 6) {
+                        performLogin(uid, pin, null)
                     }
                 }
             )
@@ -967,6 +1049,14 @@ fun LoginScreen(
         )
     }
 
+    pendingPublisherLocationLogin?.let { pending ->
+        PublisherLoginLocationDialog(
+            uid = pending.uid,
+            onLocationCaptured = onCompletePublisherLocationLogin,
+            onDismiss = onDismissPublisherLocationLogin
+        )
+    }
+
     maintenancePopupTitle?.let { mTitle ->
         AlertDialog(
             onDismissRequest = onDismissMaintenancePopup,
@@ -1001,6 +1091,203 @@ fun LoginScreen(
             }
         )
     }
+}
+
+@Composable
+private fun PublisherLoginLocationDialog(
+    uid: String,
+    onLocationCaptured: (latitude: Double, longitude: Double, address: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val ext = LocalFleearnColors.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+
+    var hasPerm by remember { mutableStateOf(UserLocationManager.hasLocationPermission(context)) }
+    var isGpsOn by remember { mutableStateOf(UserLocationManager.isDeviceLocationEnabled(context)) }
+    var isCapturing by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val attemptCaptureAndLogin: () -> Unit = {
+        if (!isCapturing) {
+            coroutineScope.launch {
+                isCapturing = true
+                errorMsg = null
+                hasPerm = UserLocationManager.hasLocationPermission(context)
+                isGpsOn = UserLocationManager.isDeviceLocationEnabled(context)
+                if (!hasPerm) {
+                    isCapturing = false
+                    errorMsg = "লোকেশন পারমিশন অনুমতি দিন।"
+                } else if (!isGpsOn) {
+                    isCapturing = false
+                    errorMsg = "ফোনের GPS লোকেশন অন করুন।"
+                } else {
+                    val captured = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
+                    isCapturing = false
+                    if (captured != null) {
+                        onLocationCaptured(captured.latitude, captured.longitude, captured.address)
+                    } else {
+                        errorMsg = "লাইভ লোকেশন পাওয়া যায়নি। ফোনের Location (GPS) চালু রেখে পুনরায় চেষ্টা করুন।"
+                    }
+                }
+            }
+        }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        hasPerm = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            UserLocationManager.hasLocationPermission(context)
+        isGpsOn = UserLocationManager.isDeviceLocationEnabled(context)
+        if (hasPerm && isGpsOn) {
+            attemptCaptureAndLogin()
+        } else if (!hasPerm) {
+            errorMsg = "পারমিশন ছাড়া পাবলিশার লগইন সম্ভব নয়।"
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowPerm = UserLocationManager.hasLocationPermission(context)
+                val nowGps = UserLocationManager.isDeviceLocationEnabled(context)
+                val becameReady = (!hasPerm || !isGpsOn) && nowPerm && nowGps
+                hasPerm = nowPerm
+                isGpsOn = nowGps
+                if (becameReady) {
+                    attemptCaptureAndLogin()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        hasPerm = UserLocationManager.hasLocationPermission(context)
+        isGpsOn = UserLocationManager.isDeviceLocationEnabled(context)
+        if (hasPerm && isGpsOn) {
+            attemptCaptureAndLogin()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isCapturing) onDismiss() },
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.MyLocation,
+                contentDescription = "Publisher Mandatory Location",
+                tint = FleearnMagentaBright
+            )
+        },
+        title = {
+            Text(
+                text = "Publisher Location Required",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "পাবলিশার অ্যাকাউন্ট ($uid) এ লগইন করতে লোকেশন পারমিশন এবং ফোনের GPS লোকেশন অন করা বাধ্যতামূলক। এডমিন প্যানেল থেকে নিরাপত্তা ও লাইভ লোকেশন যাচাইয়ের জন্য এটি প্রয়োজন।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, ext.glassBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Location Permission: ${if (hasPerm) "Granted" else "Required"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (hasPerm) ext.profitGreen else MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Phone GPS Location: ${if (isGpsOn) "ON" else "OFF"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isGpsOn) ext.profitGreen else MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                errorMsg?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                isCapturing -> {
+                    Button(enabled = false, onClick = {}) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Capturing GPS...")
+                    }
+                }
+                !hasPerm -> {
+                    Button(
+                        onClick = {
+                            permLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        },
+                        modifier = Modifier.testTag("pub_login_grant_loc_btn")
+                    ) {
+                        Text("Grant Permission")
+                    }
+                }
+                !isGpsOn -> {
+                    Button(
+                        onClick = { UserLocationManager.openLocationSettings(context) },
+                        modifier = Modifier.testTag("pub_login_enable_gps_btn")
+                    ) {
+                        Text("Turn On GPS")
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = attemptCaptureAndLogin,
+                        modifier = Modifier.testTag("pub_login_capture_btn")
+                    ) {
+                        Text("Capture Location & Login")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!hasPerm) {
+                    TextButton(onClick = { UserLocationManager.openAppSettings(context) }) {
+                        Text("App Settings")
+                    }
+                }
+                TextButton(
+                    enabled = !isCapturing,
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("pub_login_cancel_loc_btn")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        }
+    )
 }
 
 @Composable

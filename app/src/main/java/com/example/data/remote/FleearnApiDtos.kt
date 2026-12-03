@@ -20,7 +20,10 @@ data class AuthSessionResponse(
 data class LoginRequest(
     val uid: String,
     val pin: String,
-    val mfaCode: String? = null
+    val mfaCode: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationAddress: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -80,7 +83,10 @@ data class RegisterPublisherRequest(
     val securityQuestions: List<SecurityQuestionPair> = emptyList(),
     val pin: String,
     val mfaEnabled: Boolean = false,
-    val mfaSecretBase32: String? = null
+    val mfaSecretBase32: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationAddress: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -113,7 +119,8 @@ data class UpdateProfileRequest(
 data class UpdateLocationRequest(
     val latitude: Double,
     val longitude: Double,
-    val address: String
+    val address: String,
+    val eventType: String = "LIVE"
 )
 
 @JsonClass(generateAdapter = true)
