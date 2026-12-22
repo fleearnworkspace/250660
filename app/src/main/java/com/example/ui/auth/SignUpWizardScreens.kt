@@ -228,9 +228,9 @@ fun SignUpWizardScreen(
                 if (!hasPubLocPerm || !isPubGpsEnabled) {
                     isCapturingPubLocation = false
                     pubLocationError = if (!hasPubLocPerm) {
-                        "লোকেশন পারমিশন অনুমতি দেওয়া হয়নি।"
+                        "Location permission was not granted."
                     } else {
-                        "ফোনের লোকেশন (GPS) বন্ধ আছে। অন করে পুনরায় চেষ্টা করুন।"
+                        "Phone GPS location is OFF. Turn it ON and try again."
                     }
                 } else {
                     val loc = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
@@ -238,7 +238,7 @@ fun SignUpWizardScreen(
                     if (loc != null) {
                         capturedPubLocation = loc
                     } else {
-                        pubLocationError = "GPS লোকেশন পাওয়া যায়নি। ফোনের Location চালু রেখে 'Capture Location' চাপুন।"
+                        pubLocationError = "Unable to detect GPS location. Keep Location ON and tap 'Capture Location'."
                     }
                 }
             }
@@ -255,7 +255,7 @@ fun SignUpWizardScreen(
         if (hasPubLocPerm && isPubGpsEnabled) {
             triggerPubLocationCapture()
         } else if (!hasPubLocPerm) {
-            pubLocationError = "পাবলিশার অ্যাকাউন্টের জন্য লোকেশন পারমিশন বাধ্যতামূলক।"
+            pubLocationError = "Location permission is mandatory for a Publisher account."
         }
     }
 
@@ -435,18 +435,8 @@ fun SignUpWizardScreen(
                             testTag = "signup_name_input"
                         )
 
-                        if (!isPublisher) {
-                            Spacer(Modifier.height(16.dp))
-                            FleearnTrackedLabel("FATHER'S NAME")
-                            FleearnDarkInputField(
-                                value = fatherName,
-                                onValueChange = { fatherName = it },
-                                placeholder = "e.g. Karim Uddin"
-                            )
-                        }
-
                         Spacer(Modifier.height(22.dp))
-                        val canNext = name.isNotBlank() && (isPublisher || fatherName.isNotBlank())
+                        val canNext = name.isNotBlank()
                         FleearnPrimaryButton(
                             text = "Continue",
                             onClick = { page = 2 },
@@ -1027,7 +1017,7 @@ fun SignUpWizardScreen(
                                         )
                                     }
                                     Text(
-                                        text = "পাবলিশার অ্যাকাউন্ট খুলতে লোকেশন পারমিশন এবং ফোনের GPS লোকেশন অন করা বাধ্যতামূলক। এডমিন প্যানেল থেকে নিরাপত্তা যাচাইয়ের জন্য এটি সংরক্ষিত থাকবে।",
+                                        text = "Location permission and GPS must be turned ON to open a Publisher account. This is stored for security verification in the Admin Panel.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1158,7 +1148,7 @@ fun SignUpWizardScreen(
                                 } else {
                                     val loc = capturedPubLocation
                                     if (loc == null || !UserLocationManager.isLocationReady(context)) {
-                                        pubLocationError = "পাবলিশার একাউন্ট খুলতে লোকেশন অন করা বাধ্যতামূলক।"
+                                        pubLocationError = "Turning ON location is mandatory to open a Publisher account."
                                     } else {
                                         onSubmitPublisher(
                                             name.trim(),

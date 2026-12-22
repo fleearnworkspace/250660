@@ -325,7 +325,7 @@ class FleearnRepository(
         role = UserRole.USER,
         name = "Fleearn Member",
         mobile = "0000000000",
-        address = "Chittagong, Bangladesh",
+        address = "",
         email = "hello.fleearn@yahoo.com",
         gender = "Other",
         age = 18,
@@ -370,7 +370,7 @@ class FleearnRepository(
         return when (result) {
             is RepoResult.Success -> {
                 NetworkModule.currentBearerToken = result.data.token
-                prefs.saveSession(result.data.token, result.data.profile.uid)
+                prefs.saveSession(result.data.token, result.data.profile.uid, result.data.profile.role.name)
                 upsertSavedAccount(result.data.profile, result.data.token)
                 cacheProfile(result.data.profile)
                 publishMyE2EPublicKey()
@@ -396,14 +396,14 @@ class FleearnRepository(
             val res = previewStore.verifyAndLinkTotp(uid, pin, code).toRepoResult("Google Authenticator linked!")
             if (res is RepoResult.Success) {
                 NetworkModule.currentBearerToken = res.data.token
-                prefs.saveSession(res.data.token, res.data.profile.uid)
+                prefs.saveSession(res.data.token, res.data.profile.uid, res.data.profile.role.name)
             }
             return res
         }
         val res = safeCall { api.verifyAndLinkTotp(VerifyTotpSetupRequest(uid, pin, code)) }
         if (res is RepoResult.Success) {
             NetworkModule.currentBearerToken = res.data.token
-            prefs.saveSession(res.data.token, res.data.profile.uid)
+            prefs.saveSession(res.data.token, res.data.profile.uid, res.data.profile.role.name)
             cacheProfile(res.data.profile)
             publishMyE2EPublicKey()
         }
@@ -488,7 +488,10 @@ class FleearnRepository(
             return RepoResult.Success(feed)
         }
         val res = safeCall { api.getHomeFeed() }
-        if (res is RepoResult.Success) cacheProfile(res.data.profile)
+        if (res is RepoResult.Success) {
+            prefs.setSavedRole(res.data.profile.role.name)
+            cacheProfile(res.data.profile)
+        }
         return res
     }
 
@@ -629,12 +632,28 @@ class FleearnRepository(
         return safeCall { api.getTransactions(days) }
     }
 
-    suspend fun creditQuizReward(dateKey: String, correctCount: Int, rewardBdt: Double, timedOutOrWrong: Boolean = false): RepoResult<UserProfile> {
+    suspend fun creditQuizReward(
+        dateKey: String,
+        correctCount: Int,
+        totalQuestions: Int,
+        rewardBdt: Double,
+        timedOutOrWrong: Boolean = false
+    ): RepoResult<UserProfile> {
         if (NetworkModule.isUsingPlaceholderBackend()) {
             return previewStore.creditQuizReward(activePreviewUid(), dateKey, rewardBdt)
                 .toRepoResult("Quiz reward credited!")
         }
-        return safeCall { api.claimQuizReward(QuizRewardClaimRequest(dateKey, correctCount, rewardBdt, timedOutOrWrong)) }
+        return safeCall {
+            api.claimQuizReward(
+                QuizRewardClaimRequest(
+                    dateKey = dateKey,
+                    correctCount = correctCount,
+                    totalQuestions = totalQuestions,
+                    rewardBdt = rewardBdt,
+                    timedOutOrWrong = timedOutOrWrong
+                )
+            )
+        }
     }
 
     suspend fun fetchReferrals(): RepoResult<ReferralOverviewResponse> = safeCall { api.getReferrals() }
@@ -1272,4 +1291,154 @@ class FleearnRepository(
 
     suspend fun deleteAppUpdatePopup(): RepoResult<AppUpdatePopupConfig> =
         safeCall { api.deleteAppUpdatePopup() }
+
+    // --- Winterlands 2026: Streaks, Ads, Daily Quiz ---
+    suspend fun claimDailyStreak(): RepoResult<UserProfile> =
+        safeCall { api.claimDailyStreak() }
+
+    suspend fun getAdStatus(): RepoResult<AdWindowStatus> =
+        safeCall { api.getAdStatus() }
+
+    suspend fun startAdLink(): RepoResult<AdLinkStartResponse> =
+        safeCall { api.startAdLink() }
+
+    suspend fun getTodayQuiz(): RepoResult<DailyQuizResponse> =
+        safeCall { api.getTodayQuiz() }
+
+    // --- KYC ---
+    suspend fun getMyKyc(): RepoResult<KycStatusResponse> =
+        safeCall { api.getMyKyc() }
+
+    suspend fun submitKyc(req: KycSubmitRequest): RepoResult<KycRequestItem> =
+        safeCall { api.submitKyc(req) }
+
+    suspend fun verifyKycOtp(otpCode: String): RepoResult<UserProfile> {
+        val res = safeCall { api.verifyKycOtp(KycVerifyOtpRequest(otpCode)) }
+        if (res is RepoResult.Success) cacheProfile(res.data)
+        return res
+    }
+
+    // --- Unique UID ---
+    suspend fun checkUniqueUid(uid: String): RepoResult<UniqueUidCheckResult> =
+        safeCall { api.checkUniqueUid(uid) }
+
+    suspend fun purchaseUniqueUid(newUid: String): RepoResult<UserProfile> {
+        val res = safeCall { api.purchaseUniqueUid(PurchaseUniqueUidRequest(newUid)) }
+        if (res is RepoResult.Success) {
+            NetworkModule.currentBearerToken?.let { prefs.saveSession(it, res.data.uid, res.data.role.name) }
+            cacheProfile(res.data)
+        }
+        return res
+    }
+
+    // --- Local Automated Payments ---
+    suspend fun getLocalPaymentBanks(): RepoResult<List<LocalPaymentBank>> =
+        safeCall { api.getLocalPaymentBanks() }
+
+    suspend fun verifyLocalPayment(trxId: String, amountBdt: Double, purpose: String = "DEPOSIT"): RepoResult<LocalPaymentVerifyResult> {
+        val res = safeCall { api.verifyLocalPayment(VerifyLocalPaymentRequest(trxId, amountBdt, purpose)) }
+        if (res is RepoResult.Success) cacheProfile(res.data.profile)
+        return res
+    }
+
+    // --- Freelancing Gigs & Escrow Orders ---
+    suspend fun getFreelanceGigs(query: String? = null): RepoResult<List<FreelanceGig>> =
+        safeCall { api.getFreelanceGigs(query) }
+
+    suspend fun getMyFreelanceGigs(): RepoResult<List<FreelanceGig>> =
+        safeCall { api.getMyFreelanceGigs() }
+
+    suspend fun createFreelanceGig(req: CreateFreelanceGigRequest): RepoResult<FreelanceGig> =
+        safeCall { api.createFreelanceGig(req) }
+
+    suspend fun deleteFreelanceGig(id: String): RepoResult<Unit> =
+        safeCall { api.deleteFreelanceGig(id) }
+
+    suspend fun createFreelanceOrder(gigId: String, requirementsNote: String): RepoResult<FreelanceOrder> =
+        safeCall { api.createFreelanceOrder(CreateFreelanceOrderRequest(gigId, requirementsNote)) }
+
+    suspend fun getMyFreelanceOrders(): RepoResult<List<FreelanceOrder>> =
+        safeCall { api.getMyFreelanceOrders() }
+
+    suspend fun deliverFreelanceOrder(orderId: String, deliveryNote: String): RepoResult<Unit> =
+        safeCall { api.deliverFreelanceOrder(DeliverFreelanceOrderRequest(orderId, deliveryNote)) }
+
+    suspend fun receiveFreelanceOrder(orderId: String): RepoResult<UserProfile> {
+        val res = safeCall { api.receiveFreelanceOrder(ReceiveFreelanceOrderRequest(orderId)) }
+        if (res is RepoResult.Success) cacheProfile(res.data)
+        return res
+    }
+
+    // --- Courses Marketplace ---
+    suspend fun getCourses(query: String? = null): RepoResult<List<CourseItem>> =
+        safeCall { api.getCourses(query) }
+
+    suspend fun getMyCourses(): RepoResult<List<CourseItem>> =
+        safeCall { api.getMyCourses() }
+
+    suspend fun createCourse(req: CreateCourseRequest): RepoResult<CourseItem> =
+        safeCall { api.createCourse(req) }
+
+    suspend fun deleteCourse(id: String): RepoResult<Unit> =
+        safeCall { api.deleteCourse(id) }
+
+    suspend fun purchaseCourse(courseId: String): RepoResult<CourseItem> =
+        safeCall { api.purchaseCourse(PurchaseCourseRequest(courseId)) }
+
+    // --- Dynamic Operators & Games ---
+    suspend fun getDriveOperators(): RepoResult<List<DriveOperator>> =
+        safeCall { api.getDriveOperators() }
+
+    suspend fun getTopUpGames(): RepoResult<List<TopUpGame>> =
+        safeCall { api.getTopUpGames() }
+
+    // --- Admin Winterlands 2026 ---
+    suspend fun getAdminKycRequests(): RepoResult<List<KycRequestItem>> =
+        safeCall { api.getAdminKycRequests() }
+
+    suspend fun reviewAdminKyc(req: AdminReviewKycRequest): RepoResult<Unit> =
+        safeCall { api.reviewAdminKyc(req) }
+
+    suspend fun getAdminSmsPaymentLogs(): RepoResult<List<SmsPaymentLog>> =
+        safeCall { api.getAdminSmsPaymentLogs() }
+
+    suspend fun upsertLocalPaymentBank(req: UpsertLocalBankRequest): RepoResult<LocalPaymentBank> =
+        safeCall { api.upsertLocalPaymentBank(req) }
+
+    suspend fun deleteLocalPaymentBank(id: String): RepoResult<Unit> =
+        safeCall { api.deleteLocalPaymentBank(id) }
+
+    suspend fun upsertAdminDailyQuiz(req: AdminUpsertDailyQuizRequest): RepoResult<Unit> =
+        safeCall { api.upsertAdminDailyQuiz(req) }
+
+    suspend fun upsertDriveOperator(req: AdminUpsertDriveOperatorRequest): RepoResult<DriveOperator> =
+        safeCall { api.upsertDriveOperator(req) }
+
+    suspend fun deleteDriveOperator(id: String): RepoResult<Unit> =
+        safeCall { api.deleteDriveOperator(id) }
+
+    suspend fun upsertTopUpGame(req: AdminUpsertTopUpGameRequest): RepoResult<TopUpGame> =
+        safeCall { api.upsertTopUpGame(req) }
+
+    suspend fun deleteTopUpGame(id: String): RepoResult<Unit> =
+        safeCall { api.deleteTopUpGame(id) }
+
+    suspend fun deleteAdminTeam(idOrName: String): RepoResult<Unit> =
+        safeCall { api.deleteAdminTeam(idOrName) }
+
+    suspend fun setAdminCompanyProfit(totalCompanyProfitBdt: Double): RepoResult<CompanyProfitSummary> =
+        safeCall { api.setAdminCompanyProfit(AdminSetCompanyProfitRequest(totalCompanyProfitBdt)) }
+
+    // --- Daily Roasting Campaign ---
+    suspend fun getCurrentRoasting(): RepoResult<RoastingCurrentResponse> =
+        safeCall { api.getCurrentRoasting() }
+
+    suspend fun submitRoasting(commentText: String): RepoResult<RoastingSubmission> =
+        safeCall { api.submitRoasting(RoastingSubmitRequest(commentText)) }
+
+    suspend fun upsertAdminRoastingConfig(req: AdminRoastingConfigRequest): RepoResult<RoastingCampaignConfig> =
+        safeCall { api.upsertAdminRoastingConfig(req) }
+
+    suspend fun reviewAdminRoasting(id: String, status: String): RepoResult<Unit> =
+        safeCall { api.reviewAdminRoasting(AdminReviewActionRequest(id, status)) }
 }

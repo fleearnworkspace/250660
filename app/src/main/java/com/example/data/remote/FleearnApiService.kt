@@ -100,6 +100,9 @@ interface FleearnApiService {
     @POST("api/v1/targets/claim")
     suspend fun claimTargetOrStreak(@Query("type") targetType: String): ApiResponse<UserProfile>
 
+    @POST("api/v1/streak/claim")
+    suspend fun claimDailyStreak(): ApiResponse<UserProfile>
+
     @GET("api/v1/notices")
     suspend fun getNotices(): ApiResponse<List<NoticeItem>>
 
@@ -136,6 +139,12 @@ interface FleearnApiService {
     @POST("api/v1/jobs/typing")
     suspend fun submitTypingJob(@Body body: TypingJobSubmitRequest): ApiResponse<Unit>
 
+    @GET("api/v1/ads/status")
+    suspend fun getAdStatus(): ApiResponse<AdWindowStatus>
+
+    @POST("api/v1/ads/start")
+    suspend fun startAdLink(): ApiResponse<AdLinkStartResponse>
+
     @POST("api/v1/ads/view-reward")
     suspend fun claimAdViewReward(): ApiResponse<UserProfile>
 
@@ -154,8 +163,80 @@ interface FleearnApiService {
     @POST("api/v1/smm/submit")
     suspend fun submitSmmOrder(@Body body: SmmOrderSubmitRequest): ApiResponse<Unit>
 
+    @GET("api/v1/quiz/today")
+    suspend fun getTodayQuiz(): ApiResponse<DailyQuizResponse>
+
     @POST("api/v1/quiz/claim")
     suspend fun claimQuizReward(@Body body: QuizRewardClaimRequest): ApiResponse<UserProfile>
+
+    // --- KYC, Unique UID & Local Automated Payments ---
+    @GET("api/v1/kyc/me")
+    suspend fun getMyKyc(): ApiResponse<KycStatusResponse>
+
+    @POST("api/v1/kyc/submit")
+    suspend fun submitKyc(@Body body: KycSubmitRequest): ApiResponse<KycRequestItem>
+
+    @POST("api/v1/kyc/verify-otp")
+    suspend fun verifyKycOtp(@Body body: KycVerifyOtpRequest): ApiResponse<UserProfile>
+
+    @GET("api/v1/uid/check")
+    suspend fun checkUniqueUid(@Query("uid") uid: String): ApiResponse<UniqueUidCheckResult>
+
+    @POST("api/v1/uid/purchase")
+    suspend fun purchaseUniqueUid(@Body body: PurchaseUniqueUidRequest): ApiResponse<UserProfile>
+
+    @GET("api/v1/payments/local-banks")
+    suspend fun getLocalPaymentBanks(): ApiResponse<List<LocalPaymentBank>>
+
+    @POST("api/v1/payments/local/verify")
+    suspend fun verifyLocalPayment(@Body body: VerifyLocalPaymentRequest): ApiResponse<LocalPaymentVerifyResult>
+
+    // --- Freelancing Gigs, Escrow Orders & Courses ---
+    @GET("api/v1/freelance/gigs")
+    suspend fun getFreelanceGigs(@Query("q") query: String? = null): ApiResponse<List<FreelanceGig>>
+
+    @GET("api/v1/freelance/gigs/mine")
+    suspend fun getMyFreelanceGigs(): ApiResponse<List<FreelanceGig>>
+
+    @POST("api/v1/freelance/gigs")
+    suspend fun createFreelanceGig(@Body body: CreateFreelanceGigRequest): ApiResponse<FreelanceGig>
+
+    @DELETE("api/v1/freelance/gigs/{id}")
+    suspend fun deleteFreelanceGig(@Path("id") id: String): ApiResponse<Unit>
+
+    @POST("api/v1/freelance/orders")
+    suspend fun createFreelanceOrder(@Body body: CreateFreelanceOrderRequest): ApiResponse<FreelanceOrder>
+
+    @GET("api/v1/freelance/orders/mine")
+    suspend fun getMyFreelanceOrders(): ApiResponse<List<FreelanceOrder>>
+
+    @POST("api/v1/freelance/orders/deliver")
+    suspend fun deliverFreelanceOrder(@Body body: DeliverFreelanceOrderRequest): ApiResponse<Unit>
+
+    @POST("api/v1/freelance/orders/receive")
+    suspend fun receiveFreelanceOrder(@Body body: ReceiveFreelanceOrderRequest): ApiResponse<UserProfile>
+
+    @GET("api/v1/courses")
+    suspend fun getCourses(@Query("q") query: String? = null): ApiResponse<List<CourseItem>>
+
+    @GET("api/v1/courses/mine")
+    suspend fun getMyCourses(): ApiResponse<List<CourseItem>>
+
+    @POST("api/v1/courses")
+    suspend fun createCourse(@Body body: CreateCourseRequest): ApiResponse<CourseItem>
+
+    @DELETE("api/v1/courses/{id}")
+    suspend fun deleteCourse(@Path("id") id: String): ApiResponse<Unit>
+
+    @POST("api/v1/courses/purchase")
+    suspend fun purchaseCourse(@Body body: PurchaseCourseRequest): ApiResponse<CourseItem>
+
+    // --- Dynamic Drive Operators & Top-Up Games ---
+    @GET("api/v1/telecom/operators")
+    suspend fun getDriveOperators(): ApiResponse<List<DriveOperator>>
+
+    @GET("api/v1/gaming/games")
+    suspend fun getTopUpGames(): ApiResponse<List<TopUpGame>>
 
     // --- Job Marketplace, Recharge & TopUp ---
     @GET("api/v1/jobs/feed")
@@ -487,4 +568,54 @@ interface FleearnApiService {
 
     @DELETE("api/v1/admin/app-update")
     suspend fun deleteAppUpdatePopup(): ApiResponse<AppUpdatePopupConfig>
+
+    // --- Winterlands 2026 Admin Routes ---
+    @GET("api/v1/admin/kyc")
+    suspend fun getAdminKycRequests(): ApiResponse<List<KycRequestItem>>
+
+    @POST("api/v1/admin/kyc/review")
+    suspend fun reviewAdminKyc(@Body body: AdminReviewKycRequest): ApiResponse<Unit>
+
+    @GET("api/v1/admin/sms-payment/logs")
+    suspend fun getAdminSmsPaymentLogs(): ApiResponse<List<SmsPaymentLog>>
+
+    @POST("api/v1/admin/local-banks/upsert")
+    suspend fun upsertLocalPaymentBank(@Body body: UpsertLocalBankRequest): ApiResponse<LocalPaymentBank>
+
+    @DELETE("api/v1/admin/local-banks/{id}")
+    suspend fun deleteLocalPaymentBank(@Path("id") id: String): ApiResponse<Unit>
+
+    @POST("api/v1/admin/quiz/upsert")
+    suspend fun upsertAdminDailyQuiz(@Body body: AdminUpsertDailyQuizRequest): ApiResponse<Unit>
+
+    @POST("api/v1/admin/drive-operators/upsert")
+    suspend fun upsertDriveOperator(@Body body: AdminUpsertDriveOperatorRequest): ApiResponse<DriveOperator>
+
+    @DELETE("api/v1/admin/drive-operators/{id}")
+    suspend fun deleteDriveOperator(@Path("id") id: String): ApiResponse<Unit>
+
+    @POST("api/v1/admin/topup-games/upsert")
+    suspend fun upsertTopUpGame(@Body body: AdminUpsertTopUpGameRequest): ApiResponse<TopUpGame>
+
+    @DELETE("api/v1/admin/topup-games/{id}")
+    suspend fun deleteTopUpGame(@Path("id") id: String): ApiResponse<Unit>
+
+    @DELETE("api/v1/admin/teams/{id}")
+    suspend fun deleteAdminTeam(@Path("id") idOrName: String): ApiResponse<Unit>
+
+    @POST("api/v1/admin/company-profit/set")
+    suspend fun setAdminCompanyProfit(@Body body: AdminSetCompanyProfitRequest): ApiResponse<CompanyProfitSummary>
+
+    // --- Daily Roasting Campaign ---
+    @GET("api/v1/roasting/current")
+    suspend fun getCurrentRoasting(): ApiResponse<RoastingCurrentResponse>
+
+    @POST("api/v1/roasting/submit")
+    suspend fun submitRoasting(@Body body: RoastingSubmitRequest): ApiResponse<RoastingSubmission>
+
+    @POST("api/v1/admin/roasting/config")
+    suspend fun upsertAdminRoastingConfig(@Body body: AdminRoastingConfigRequest): ApiResponse<RoastingCampaignConfig>
+
+    @POST("api/v1/admin/roasting/review")
+    suspend fun reviewAdminRoasting(@Body body: AdminReviewActionRequest): ApiResponse<Unit>
 }

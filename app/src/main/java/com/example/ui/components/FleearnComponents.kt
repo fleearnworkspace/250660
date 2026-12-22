@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.core.localization.LocalFleearnStrings
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
@@ -14,6 +15,8 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,13 +38,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -598,110 +605,174 @@ fun FloatingGlassBottomNavBar(
     tabs: List<NavTabSpec>,
     selectedRoute: String,
     onSelect: (String) -> Unit,
+    lastInteractionTick: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalFleearnColors.current
+    var isFrozen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(lastInteractionTick) {
+        isFrozen = false
+        kotlinx.coroutines.delay(8000L)
+        isFrozen = true
+    }
+
+    val frostAlpha by animateFloatAsState(
+        targetValue = if (isFrozen) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isFrozen) 1250 else 280),
+        label = "nav_frost_alpha"
+    )
+
+    val baseSurface = if (ext.isDark) Color(0xFF14111A).copy(alpha = 0.64f) else Color(0xFFFFFFFF).copy(alpha = 0.78f)
+    val iceTint = if (ext.isDark) Color(0xFF9BE7FF).copy(alpha = 0.14f) else Color(0xFFCDEEFF).copy(alpha = 0.34f)
+    val frostedBg = lerp(baseSurface, iceTint, frostAlpha * 0.45f)
+    val borderColor = lerp(
+        if (ext.isDark) Color.White.copy(alpha = 0.16f) else Color(0xFFCBD5E1).copy(alpha = 0.75f),
+        Color(0xFFB5ECFF).copy(alpha = 0.85f),
+        frostAlpha
+    )
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveColor = if (ext.isDark) Color(0xFFC4C4CE) else Color(0xFF525866)
+    val capsuleShape = RoundedCornerShape(28.dp)
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 14.dp, vertical = 4.dp),
-        contentAlignment = Alignment.BottomCenter
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = ext.glassSurface,
+            shape = capsuleShape,
+            color = frostedBg,
+            border = BorderStroke(1.1.dp, borderColor),
             tonalElevation = 0.dp,
-            border = BorderStroke(1.dp, ext.glassBorder),
-            shadowElevation = 16.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 560.dp)
+            shadowElevation = if (ext.isDark) 14.dp else 10.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                if (ext.isDark) Color.White.copy(alpha = 0.08f + 0.08f * frostAlpha)
+                                else Color.White.copy(alpha = 0.36f + 0.16f * frostAlpha),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .drawWithContent {
+                        drawContent()
+                        if (frostAlpha > 0.01f) {
+                            val w = size.width
+                            val h = size.height
+                            val crackColor = Color(0xFFD8F6FF).copy(alpha = 0.58f * frostAlpha)
+                            val rimFrost = Color(0xFFEAFBFF).copy(alpha = 0.32f * frostAlpha)
+
+                            // Crystalline frost sheen along top & bottom edges
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    listOf(Color.Transparent, rimFrost, Color.Transparent)
+                                ),
+                                start = Offset(w * 0.06f, 2.dp.toPx()),
+                                end = Offset(w * 0.94f, 2.dp.toPx()),
+                                strokeWidth = 2.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+
+                            // Left corner frost cracks
+                            val leftCrack = Path().apply {
+                                moveTo(0f, h * 0.28f)
+                                lineTo(w * 0.045f, h * 0.36f)
+                                lineTo(w * 0.07f, h * 0.18f)
+                                moveTo(w * 0.045f, h * 0.36f)
+                                lineTo(w * 0.095f, h * 0.48f)
+                                moveTo(w * 0.015f, h * 0.72f)
+                                lineTo(w * 0.062f, h * 0.62f)
+                            }
+                            drawPath(
+                                path = leftCrack,
+                                color = crackColor,
+                                style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
+                            )
+
+                            // Right corner frost cracks
+                            val rightCrack = Path().apply {
+                                moveTo(w, h * 0.30f)
+                                lineTo(w * 0.955f, h * 0.40f)
+                                lineTo(w * 0.925f, h * 0.20f)
+                                moveTo(w * 0.955f, h * 0.40f)
+                                lineTo(w * 0.905f, h * 0.54f)
+                                moveTo(w * 0.985f, h * 0.75f)
+                                lineTo(w * 0.935f, h * 0.65f)
+                            }
+                            drawPath(
+                                path = rightCrack,
+                                color = crackColor,
+                                style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
+                            )
+
+                            // Delicate top-center & bottom-center ice crystal veins
+                            val crystalVeins = Path().apply {
+                                moveTo(w * 0.22f, 0f)
+                                lineTo(w * 0.24f, h * 0.16f)
+                                lineTo(w * 0.21f, h * 0.25f)
+                                moveTo(w * 0.76f, h)
+                                lineTo(w * 0.74f, h * 0.84f)
+                                lineTo(w * 0.78f, h * 0.74f)
+                            }
+                            drawPath(
+                                path = crystalVeins,
+                                color = crackColor.copy(alpha = 0.42f * frostAlpha),
+                                style = Stroke(width = 1.05.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                    }
             ) {
-                tabs.forEach { tab ->
-                    val selected = tab.route == selectedRoute
-                    if (tab.isBoldCenter) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tabs.forEach { tab ->
+                        val selected = tab.route == selectedRoute
+                        val fgColor = if (selected) activeColor else inactiveColor
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(20.dp))
                                 .clickable { onSelect(tab.route) }
                                 .testTag("nav_tab_${tab.route}")
                         ) {
                             Box(
-                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .drawBehind {
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(
-                                                    FleearnMagenta.copy(alpha = 0.42f),
-                                                    Color.Transparent
-                                                ),
-                                                center = Offset(size.width / 2f, size.height / 2f),
-                                                radius = size.minDimension * 0.78f
-                                            )
-                                        )
-                                    }
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .brandGradientBackground(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = tab.icon,
-                                        contentDescription = tab.label,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(19.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        if (selected) activeColor.copy(alpha = if (ext.isDark) 0.16f else 0.12f)
+                                        else Color.Transparent
                                     )
-                                }
+                                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = tab.label,
+                                    tint = fgColor,
+                                    modifier = Modifier.size(21.dp)
+                                )
                             }
-                            Text(
-                                text = tab.label.uppercase(),
-                                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.5.sp,
-                                maxLines = 1
-                            )
-                        }
-                    } else {
-                        val fgColor = if (selected) FleearnMagentaBright else MaterialTheme.colorScheme.onSurfaceVariant
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { onSelect(tab.route) }
-                                .testTag("nav_tab_${tab.route}")
-                        ) {
-                            Icon(
-                                imageVector = tab.icon,
-                                contentDescription = tab.label,
-                                tint = fgColor,
-                                modifier = Modifier.size(19.dp)
-                            )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = tab.label,
                                 color = fgColor,
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -828,7 +899,22 @@ val LocalCompanyConfig = staticCompositionLocalOf { CompanyConfig() }
 
 @Composable
 fun FleearnCompanyFooter(modifier: Modifier = Modifier) {
-    val company = LocalCompanyConfig.current
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
+    val localClock = remember(nowMs) {
+        val sdf = java.text.SimpleDateFormat("EEE, dd MMM yyyy • HH:mm:ss", java.util.Locale.ENGLISH)
+        sdf.format(java.util.Date(nowMs))
+    }
+    val utcClock = remember(nowMs) {
+        val sdf = java.text.SimpleDateFormat("HH:mm:ss 'UTC'", java.util.Locale.ENGLISH)
+        sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        sdf.format(java.util.Date(nowMs))
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -836,21 +922,16 @@ fun FleearnCompanyFooter(modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = company.companyName,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = company.address,
+            text = localClock,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.testTag("home_live_international_clock")
         )
         Text(
-            text = "${company.email}  •  ${company.website}",
-            style = MaterialTheme.typography.bodySmall,
+            text = "International Time: $utcClock",
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
@@ -998,7 +1079,7 @@ fun FleearnDepositPreparingDialog() {
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "অনুগ্রহ করে অপেক্ষা করুন, পেমেন্ট গেটওয়ে ব্যাকগ্রাউন্ডে লোড হচ্ছে।",
+                    text = LocalFleearnStrings.current.preparingPaymentText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -1319,7 +1400,7 @@ fun InAppWebPortalDialog(
                                         textAlign = TextAlign.Center
                                     )
                                     Text(
-                                        text = "ডিপোজিট পেজ ব্যাকগ্রাউন্ডে লোড হচ্ছে, সম্পন্ন হলেই ওপেন হবে।",
+                                        text = "Preparing secure checkout. Please wait a moment...",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center

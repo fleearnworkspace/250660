@@ -31,7 +31,9 @@ import com.example.domain.logic.DailyQuizState
 import com.example.domain.logic.FleearnDomainEngine
 import com.example.domain.logic.QuizBank
 import com.example.domain.logic.QuizQuestion
+import com.example.domain.model.DailyQuizResponse
 import com.example.domain.model.PlanTier
+import com.example.domain.model.PlatformRatesConfig
 import com.example.domain.model.UserProfile
 import com.example.ui.components.FleearnLuxuryCard
 import com.example.ui.components.FleearnPrimaryButton
@@ -49,12 +51,19 @@ fun QuizJobScreen(
     isLoading: Boolean,
     onBack: () -> Unit,
     onSelectAnswer: (Int) -> Unit,
-    onTimeout: () -> Unit = {}
+    onTimeout: () -> Unit = {},
+    todayQuiz: DailyQuizResponse? = null,
+    ratesConfig: PlatformRatesConfig = PlatformRatesConfig(),
+    onRefresh: () -> Unit = {}
 ) {
     val strings = LocalFleearnStrings.current
     val currency = LocalAppCurrency.current
     val ext = LocalFleearnColors.current
     val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        onRefresh()
+    }
 
     // Prevent screenshots / screen recording while inside Quiz screen
     DisposableEffect(context) {
@@ -67,6 +76,14 @@ fun QuizJobScreen(
 
     val canPerformWork = FleearnDomainEngine.canPerformWork(profile)
     val activePlan = profile?.activePlan ?: PlanTier.NONE
+    val totalQuestions = questions.size.coerceAtLeast(1)
+    val dynamicRewardBdt = when {
+        profile?.planExpired == true -> 0.0
+        activePlan == PlanTier.BASIC -> todayQuiz?.basicRewardBdt?.takeIf { it > 0.0 } ?: ratesConfig.quizRewardBasicBdt
+        activePlan == PlanTier.STANDARD -> todayQuiz?.standardRewardBdt?.takeIf { it > 0.0 } ?: ratesConfig.quizRewardStandardBdt
+        activePlan == PlanTier.PREMIUM -> todayQuiz?.premiumRewardBdt?.takeIf { it > 0.0 } ?: ratesConfig.quizRewardPremiumBdt
+        else -> FleearnDomainEngine.quizRewardForPlan(activePlan, ratesConfig, profile?.planExpired == true)
+    }
     val cooldownMs = FleearnDomainEngine.quizCooldownMsForPlan(activePlan, profile?.planExpired == true)
     val cooldownHours = when (activePlan) {
         PlanTier.PREMIUM -> 8
@@ -75,13 +92,17 @@ fun QuizJobScreen(
     }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(quizState.lastAttemptAtMs, quizState.lockedWrong, quizState.rewardClaimed) {
-        while (quizState.lockedWrong || quizState.rewardClaimed) {
+    val isCompleted = quizState.rewardClaimed ||
+        quizState.answeredCount >= totalQuestions ||
+        todayQuiz?.alreadyAttemptedToday == true
+
+    LaunchedEffect(quizState.lastAttemptAtMs, quizState.lockedWrong, isCompleted) {
+        while (quizState.lockedWrong || isCompleted) {
             nowMs = System.currentTimeMillis()
             delay(1000L)
         }
     }
-    val remainingCooldownMs = if (quizState.lastAttemptAtMs > 0L && (quizState.lockedWrong || quizState.rewardClaimed)) {
+    val remainingCooldownMs = if (quizState.lastAttemptAtMs > 0L && (quizState.lockedWrong || isCompleted)) {
         (cooldownMs - (nowMs - quizState.lastAttemptAtMs)).coerceAtLeast(0L)
     } else 0L
     val remHours = (remainingCooldownMs / 3_600_000L).toInt()
@@ -94,8 +115,8 @@ fun QuizJobScreen(
     val currentQuestion = questions.getOrNull(quizState.answeredCount)
     val isActiveQuestion = canPerformWork &&
         !quizState.lockedWrong &&
-        !quizState.rewardClaimed &&
-        quizState.answeredCount < QuizBank.DAILY_QUESTION_LIMIT &&
+        !isCompleted &&
+        quizState.answeredCount < totalQuestions &&
         currentQuestion != null
 
     var remainingSec by remember(quizState.answeredCount, quizState.dateKey, isActiveQuestion) {
@@ -114,7 +135,7 @@ fun QuizJobScreen(
 
     SubScreenScaffold(
         title = strings.quizJobTitle,
-        subtitle = "5 questions · 20s/question · Cooldown ${cooldownHours}h (${activePlan.displayName})",
+        subtitle = "$totalQuestions ${strings.quizQuestionLabel} · 20s · Cooldown ${cooldownHours}h (${activePlan.displayName})",
         onBack = onBack
     ) {
         Column(
@@ -141,22 +162,22 @@ fun QuizJobScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "প্ল্যান অ্যাক্টিভেশন প্রয়োজন",
+                            text = strings.quizPlanRequired,
                             fontFamily = LocalFleearnFontFamily.current,
-                            fontSize = 19.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "প্ল্যান না কিনলে বা মেয়াদ শেষ হলে কোনো কাজ বা কুইজ খেলা যাবে না। Settings -> Plan থেকে একটি প্ল্যান অ্যাক্টিভ করুন।",
+                            text = strings.quizRuleBullet2,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(16.dp))
                         FleearnPrimaryButton(
-                            text = "ফিরে যান",
+                            text = strings.backText,
                             onClick = onBack,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -173,13 +194,13 @@ fun QuizJobScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Progress: ${quizState.correctCount} / ${QuizBank.DAILY_QUESTION_LIMIT}",
+                            text = "${strings.quizProgressTitle}: ${quizState.correctCount} / $totalQuestions",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "প্রতিটি প্রশ্নের জন্য ২০ সেকেন্ড সময়। ৫/৫ সঠিক হলে ৫০ পয়সা। কুলডাউন: বেসিক ২৪ ঘণ্টা, স্ট্যান্ডার্ড ১২ ঘণ্টা, প্রিমিয়াম ৮ ঘণ্টা।",
+                            text = "${strings.quizRuleBullet1} ${strings.quizRuleBullet3}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -190,7 +211,7 @@ fun QuizJobScreen(
                         color = ext.softAccentBg
                     ) {
                         Text(
-                            text = "+${formatMoney(QuizBank.DAILY_REWARD_BDT, currency)}",
+                            text = "+${formatMoney(dynamicRewardBdt, currency)}",
                             color = FleearnMagentaBright,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
@@ -200,7 +221,7 @@ fun QuizJobScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 LinearProgressIndicator(
-                    progress = { (quizState.correctCount.toFloat() / QuizBank.DAILY_QUESTION_LIMIT.toFloat()).coerceIn(0f, 1f) },
+                    progress = { (quizState.correctCount.toFloat() / totalQuestions.toFloat()).coerceIn(0f, 1f) },
                     color = if (quizState.lockedWrong) MaterialTheme.colorScheme.error else FleearnMagenta,
                     trackColor = ext.softAccentBg,
                     modifier = Modifier
@@ -240,18 +261,19 @@ fun QuizJobScreen(
                             }
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = "Quiz Session Locked",
+                                text = strings.quizLockedTitle,
                                 fontFamily = LocalFleearnFontFamily.current,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 text = if (remainingCooldownMs > 0L) {
-                                    "ভুল উত্তর বা ২০ সেকেন্ড সময় শেষ হওয়ায় কুইজ লক হয়েছে। পরের সেশন খুলতে বাকি: ${remHours}ঘ ${remMinutes}মি (${cooldownHours}h cooldown)।"
+                                    "${strings.quizCooldownWait}: ${remHours}h ${remMinutes}m (${cooldownHours}h)"
                                 } else {
-                                    "ভুল উত্তর বা সময় শেষ হওয়ায় এই সেশনের কুইজ লক হয়েছে।"
+                                    strings.quizLockedSubtitle
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -262,13 +284,13 @@ fun QuizJobScreen(
                                 onClick = onBack,
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text("Back to Home")
+                                Text(strings.backText)
                             }
                         }
                     }
                 }
 
-                quizState.answeredCount >= QuizBank.DAILY_QUESTION_LIMIT || quizState.rewardClaimed -> {
+                isCompleted -> {
                     FleearnLuxuryCard(
                         borderColor = ext.profitGreen.copy(alpha = 0.65f),
                         modifier = Modifier
@@ -297,22 +319,28 @@ fun QuizJobScreen(
                             }
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = "5 / 5 Correct! Reward Credited",
+                                text = "$totalQuestions / $totalQuestions · ${strings.quizCompletedTitle}",
                                 fontFamily = LocalFleearnFontFamily.current,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = ext.profitGreen
+                                color = ext.profitGreen,
+                                textAlign = TextAlign.Center
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "আপনি ৫০ পয়সা (${formatMoney(QuizBank.DAILY_REWARD_BDT, currency)}) জিতেছেন! পরের কুইজ সেশন আনলক হতে বাকি: ${remHours}ঘ ${remMinutes}মি (${cooldownHours}h cooldown)।",
+                                text = buildString {
+                                    append("${strings.quizCompletedSubtitle} (+${formatMoney(dynamicRewardBdt, currency)})")
+                                    if (remainingCooldownMs > 0L) {
+                                        append("\n${strings.quizCooldownWait}: ${remHours}h ${remMinutes}m (${cooldownHours}h)")
+                                    }
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
                             Spacer(Modifier.height(14.dp))
                             FleearnPrimaryButton(
-                                text = "Back to Home",
+                                text = strings.backText,
                                 onClick = onBack,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -328,7 +356,7 @@ fun QuizJobScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "QUESTION ${quizState.answeredCount + 1} OF ${QuizBank.DAILY_QUESTION_LIMIT}",
+                                text = "${strings.quizQuestionLabel.uppercase()} ${quizState.answeredCount + 1} / $totalQuestions",
                                 color = FleearnMagentaBright,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,

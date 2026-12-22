@@ -41,12 +41,12 @@ object BiometricAuthManager {
         return when (status) {
             BiometricManager.BIOMETRIC_SUCCESS -> null
             BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE ->
-                "এই ডিভাইসে ফিঙ্গারপ্রিন্ট/বায়োমেট্রিক হার্ডওয়্যার নেই।"
+                "This device does not have biometric hardware."
             BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
-                "বায়োমেট্রিক সেন্সর বর্তমানে পাওয়া যাচ্ছে না।"
+                "Biometric sensor is currently unavailable."
             BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
-                "ডিভাইসের Settings থেকে আগে একটি ফিঙ্গারপ্রিন্ট যোগ করুন।"
-            else -> "বায়োমেট্রিক লগইন এই ডিভাইসে সাপোর্টেড নয়।"
+                "Please enroll a fingerprint in your device Settings first."
+            else -> "Biometric login is not supported on this device."
         }
     }
 
@@ -164,7 +164,7 @@ object BiometricAuthManager {
 
             prompt.authenticate(promptInfo)
         }.onFailure {
-            onError("বায়োমেট্রিক লগইন এই ডিভাইসে চালু করা যায়নি।")
+            onError("Could not launch biometric authentication on this device.")
         }
     }
 }

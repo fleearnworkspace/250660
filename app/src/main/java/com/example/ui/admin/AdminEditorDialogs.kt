@@ -556,7 +556,7 @@ private val MODERATOR_PERMISSION_GROUPS: List<Pair<String, List<Pair<AdminFuncti
         AdminFunction.MANAGE_NOTICES to "Publish & Delete Notices",
         AdminFunction.MANAGE_FEED to "Manage Feed Posts",
         AdminFunction.MANAGE_AUDIO to "Manage BGM & Caller Tunes",
-        AdminFunction.CREATE_SMM to "Create & Manage SMM (SMM তৈরি করতে পারবে)"
+        AdminFunction.CREATE_SMM to "Create & Manage SMM"
     ),
     "Finance, Services & Settings" to listOf(
         AdminFunction.MANAGE_WITHDRAWALS to "Approve / Reject Withdrawals",
@@ -1057,7 +1057,7 @@ fun SmmPlatformEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Create SMM (ক্রিয়েট এসএমএম)" else "Edit SMM", fontWeight = FontWeight.Bold) },
+        title = { Text(if (initial == null) "Create SMM" else "Edit SMM", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(),
@@ -1066,14 +1066,14 @@ fun SmmPlatformEditorDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("SMM Title (টাইটেল)") },
+                    label = { Text("SMM Title") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("smm_editor_title_input")
                 )
                 OutlinedTextField(
                     value = instructions,
                     onValueChange = { instructions = it },
-                    label = { Text("Description (ডেসক্রিপশন)") },
+                    label = { Text("Description") },
                     modifier = Modifier.fillMaxWidth().testTag("smm_editor_desc_input")
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1135,7 +1135,7 @@ fun SmmPlatformEditorDialog(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 Text(
-                    "User Credential Boxes (ক্রিয়েট বক্স)",
+                    "User Credential Boxes",
                     fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.labelLarge,
                     color = FleearnMagentaBright
@@ -1243,7 +1243,7 @@ fun SmmSubmissionsDialog(
         onDismissRequest = onDismiss,
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("SMM Submissions (সাবমিশন দেখুন)", fontWeight = FontWeight.Bold)
+                Text("SMM Submissions", fontWeight = FontWeight.Bold)
                 Text(
                     "Your Wallet Balance: ${formatMoney(actor.balanceBdt)}",
                     style = MaterialTheme.typography.labelMedium,
@@ -1381,6 +1381,12 @@ fun PromoCodeEditorDialog(
 ) {
     var code by remember { mutableStateOf(initial?.code.orEmpty()) }
     var discount by remember { mutableStateOf((initial?.discountBdt ?: 50.0).toString()) }
+    var promoType by remember {
+        mutableStateOf(initial?.promoType?.takeIf { it == "LIMITED" } ?: "PERMANENT")
+    }
+    var maxUsesText by remember {
+        mutableStateOf((initial?.maxUses?.takeIf { it > 0 } ?: 10).toString())
+    }
     var active by remember { mutableStateOf(initial?.active ?: true) }
 
     AlertDialog(
@@ -1403,6 +1409,31 @@ fun PromoCodeEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("promo_editor_discount_input")
                 )
+                Text("Promo Mode", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilterChip(
+                        selected = promoType == "PERMANENT",
+                        onClick = { promoType = "PERMANENT" },
+                        label = { Text("Permanent (Unlimited)") },
+                        modifier = Modifier.weight(1f).testTag("promo_mode_permanent_chip")
+                    )
+                    FilterChip(
+                        selected = promoType == "LIMITED",
+                        onClick = { promoType = "LIMITED" },
+                        label = { Text("Limited Uses") },
+                        modifier = Modifier.weight(1f).testTag("promo_mode_limited_chip")
+                    )
+                }
+                if (promoType == "LIMITED") {
+                    OutlinedTextField(
+                        value = maxUsesText,
+                        onValueChange = { maxUsesText = it.filter(Char::isDigit) },
+                        label = { Text("Max Allowed Claims / Uses") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("promo_editor_max_uses_input")
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1415,11 +1446,21 @@ fun PromoCodeEditorDialog(
         },
         confirmButton = {
             val discVal = discount.toDoubleOrNull() ?: 0.0
+            val maxUsesVal = if (promoType == "LIMITED") (maxUsesText.toIntOrNull() ?: 0) else 0
             FleearnPrimaryButton(
                 "Save Promo",
-                enabled = code.isNotBlank() && discVal > 0.0,
+                enabled = code.isNotBlank() && discVal > 0.0 && (promoType == "PERMANENT" || maxUsesVal > 0),
                 onClick = {
-                    onSave(AdminUpsertPromoRequest(initial?.id, code.trim().uppercase(), discVal, active))
+                    onSave(
+                        AdminUpsertPromoRequest(
+                            id = initial?.id,
+                            code = code.trim().uppercase(),
+                            discountBdt = discVal,
+                            promoType = promoType,
+                            maxUses = maxUsesVal,
+                            active = active
+                        )
+                    )
                 },
                 testTag = "promo_editor_save_btn"
             )

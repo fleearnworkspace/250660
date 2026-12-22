@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS users (
   longitude REAL,
   location_address TEXT,
   location_updated_at_iso TEXT,
+  locked_escrow_bdt REAL NOT NULL DEFAULT 0.0,
+  kyc_status TEXT NOT NULL DEFAULT 'NONE',
+  first_login_location_done INTEGER NOT NULL DEFAULT 0,
+  last_streak_claim_day TEXT,
+  streak_count INTEGER NOT NULL DEFAULT 0,
+  streak_forfeited_days INTEGER NOT NULL DEFAULT 0,
+  biometric_login_count INTEGER NOT NULL DEFAULT 0,
   created_at_iso TEXT NOT NULL
 );
 
@@ -81,8 +88,12 @@ CREATE TABLE IF NOT EXISTS transactions (
   is_credit INTEGER NOT NULL,
   fee_bdt REAL NOT NULL DEFAULT 0.0,
   status TEXT NOT NULL DEFAULT 'COMPLETED',
-  created_at_iso TEXT NOT NULL
+  created_at_iso TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0,
+  ref_id TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_transactions_uid_time ON transactions (uid, created_at_ms DESC);
 
 CREATE TABLE IF NOT EXISTS pending_deposits (
   transaction_ref TEXT PRIMARY KEY,
@@ -257,7 +268,9 @@ CREATE TABLE IF NOT EXISTS smm_platforms (
   total_slots INTEGER NOT NULL DEFAULT 0,
   remaining_slots INTEGER NOT NULL DEFAULT 0,
   escrow_held INTEGER NOT NULL DEFAULT 0,
-  creator_uid TEXT NOT NULL DEFAULT ''
+  creator_uid TEXT NOT NULL DEFAULT '',
+  logo_url TEXT,
+  daily_limit_per_user INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS smm_submissions (
@@ -413,6 +426,9 @@ CREATE TABLE IF NOT EXISTS promo_codes (
   id TEXT PRIMARY KEY,
   code TEXT UNIQUE NOT NULL,
   discount_bdt REAL NOT NULL DEFAULT 0.0,
+  promo_type TEXT NOT NULL DEFAULT 'PERMANENT',
+  max_uses INTEGER NOT NULL DEFAULT 0,
+  used_count INTEGER NOT NULL DEFAULT 0,
   active INTEGER NOT NULL DEFAULT 1,
   created_at_iso TEXT NOT NULL
 );
@@ -531,22 +547,197 @@ CREATE TABLE IF NOT EXISTS website_cms (
 INSERT OR IGNORE INTO website_cms (id, cms_json, apk_releases_json, honorable_persons_json, gallery_posts_json, updated_at_iso) VALUES
   ('main', '{}', '[]', '[]', '[]', '2026-11-30 00:00');
 
+CREATE TABLE IF NOT EXISTS kyc_requests (
+  id TEXT PRIMARY KEY,
+  uid TEXT NOT NULL,
+  doc_type TEXT NOT NULL,
+  front_photo_url TEXT NOT NULL,
+  back_photo_url TEXT NOT NULL,
+  selfie_photo_url TEXT NOT NULL,
+  otp_phone TEXT NOT NULL,
+  admin_otp_code TEXT,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  rejection_reason TEXT,
+  fee_bdt REAL NOT NULL DEFAULT 10.0,
+  fee_tx_ref TEXT,
+  created_at_iso TEXT NOT NULL,
+  updated_at_iso TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_payment_banks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  provider_key TEXT NOT NULL,
+  account_number TEXT NOT NULL,
+  instructions TEXT NOT NULL DEFAULT '',
+  logo_url TEXT,
+  card_color_hex TEXT NOT NULL DEFAULT '#E2136E',
+  button_color_hex TEXT NOT NULL DEFAULT '#E2136E',
+  active INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sms_payment_logs (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  trx_id TEXT UNIQUE NOT NULL,
+  amount_bdt REAL NOT NULL,
+  raw_timestamp_ms INTEGER NOT NULL DEFAULT 0,
+  ingested_by_uid TEXT NOT NULL DEFAULT '',
+  consumed INTEGER NOT NULL DEFAULT 0,
+  matched_uid TEXT,
+  matched_ref TEXT,
+  created_at_iso TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS freelance_gigs (
+  id TEXT PRIMARY KEY,
+  seller_uid TEXT NOT NULL,
+  seller_name TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'General',
+  price_bdt REAL NOT NULL,
+  delivery_days INTEGER NOT NULL DEFAULT 3,
+  thumbnail_url TEXT,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at_iso TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS freelance_orders (
+  id TEXT PRIMARY KEY,
+  gig_id TEXT NOT NULL,
+  gig_title TEXT NOT NULL,
+  buyer_uid TEXT NOT NULL,
+  buyer_name TEXT NOT NULL DEFAULT '',
+  seller_uid TEXT NOT NULL,
+  seller_name TEXT NOT NULL DEFAULT '',
+  requirements_note TEXT NOT NULL DEFAULT '',
+  delivery_note TEXT NOT NULL DEFAULT '',
+  escrow_amount_bdt REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at_iso TEXT NOT NULL,
+  updated_at_iso TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS courses (
+  id TEXT PRIMARY KEY,
+  creator_uid TEXT NOT NULL,
+  creator_name TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  video_url TEXT NOT NULL,
+  thumbnail_url TEXT,
+  creator_price_bdt REAL NOT NULL,
+  buyer_price_bdt REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  created_at_iso TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS course_purchases (
+  id TEXT PRIMARY KEY,
+  course_id TEXT NOT NULL,
+  buyer_uid TEXT NOT NULL,
+  creator_uid TEXT NOT NULL,
+  creator_payout_bdt REAL NOT NULL,
+  platform_fee_bdt REAL NOT NULL,
+  paid_total_bdt REAL NOT NULL,
+  created_at_iso TEXT NOT NULL,
+  UNIQUE (course_id, buyer_uid)
+);
+
+CREATE TABLE IF NOT EXISTS daily_quizzes (
+  date_key TEXT PRIMARY KEY,
+  questions_json TEXT NOT NULL DEFAULT '[]',
+  reward_bdt REAL NOT NULL DEFAULT 4.0,
+  updated_by_uid TEXT NOT NULL DEFAULT '',
+  updated_at_iso TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_ad_windows (
+  uid TEXT PRIMARY KEY,
+  cycle_start_ms INTEGER NOT NULL DEFAULT 0,
+  completed_count INTEGER NOT NULL DEFAULT 0,
+  last_link_start_ms INTEGER NOT NULL DEFAULT 0,
+  cooldown_until_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS drive_operators (
+  id TEXT PRIMARY KEY,
+  name TEXT UNIQUE NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS topup_games (
+  id TEXT PRIMARY KEY,
+  name TEXT UNIQUE NOT NULL,
+  unit_label TEXT NOT NULL DEFAULT 'Diamonds',
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS uid_migrations (
+  id TEXT PRIMARY KEY,
+  old_uid TEXT NOT NULL,
+  new_uid TEXT NOT NULL,
+  fee_bdt REAL NOT NULL DEFAULT 0.0,
+  payment_ref TEXT,
+  created_at_iso TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS roasting_submissions (
+  id TEXT PRIMARY KEY,
+  campaign_id TEXT NOT NULL DEFAULT 'rc_default',
+  uid TEXT NOT NULL,
+  comment_text TEXT NOT NULL,
+  reward_bdt REAL NOT NULL DEFAULT 1.0,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  date_key TEXT NOT NULL DEFAULT '',
+  created_at_iso TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_roasting_uid_time ON roasting_submissions (uid, created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_roasting_uid_day ON roasting_submissions (uid, date_key);
+
 -- Initial Seed Data
 INSERT OR IGNORE INTO app_settings (key, value_json) VALUES
-  ('company_config', '{"companyName":"Fleearn Bangladesh Ltd.","email":"hello.fleearn@yahoo.com","address":"Chittagong, Bangladesh","website":"www.fleearn.site"}'),
-  ('rates_config', '{"sendMoneyFeeBdt":10.0,"jobPostFeeRate":0.10,"teamCreateFeeBdt":1500.0,"productPostFeeBdt":25.0,"typingJobRewardBdt":0.50,"typingJobTitle":"","adViewRewardBdt":0.10,"referralGen1Bdt":100.0,"referralGen2Bdt":30.0,"referralGen3Bdt":20.0,"courseEnabled":true,"p2pEnabled":true,"maintenanceMode":false,"maintenanceTitle":"","adViewLinks":[]}'),
-  ('company_profit', '{"totalCompanyProfitBdt":0.0,"withdrawChargesBdt":0.0,"sendMoneyFeesBdt":0.0,"jobPostFeesBdt":0.0,"teamCreationFeesBdt":0.0,"productPostFeesBdt":0.0,"adRevenueBdt":0.0,"expiredTargetProfitBdt":0.0}'),
-  ('withdraw_banks', '{"bkashEnabled":true,"nagadEnabled":true,"redotpayEnabled":true,"swiftEnabled":true}'),
+  ('company_config', '{"companyName":"","email":"hello.fleearn@yahoo.com","address":"","website":"www.fleearn.site"}'),
+  ('rates_config', '{"sendMoneyFeeBdt":10.0,"jobPostFeeRate":0.10,"teamCreateFeeBdt":1500.0,"productPostFeeBdt":25.0,"typingJobRewardBdt":1.50,"typingDailyLimit":2,"typingJobTitle":"","adViewRewardBdt":0.15,"referralGen1Bdt":80.0,"referralGen2Bdt":30.0,"referralGen3Bdt":20.0,"referralGen4Bdt":10.0,"referralGen5Bdt":5.0,"basicRefGen1":80.0,"basicRefGen2":30.0,"basicRefGen3":20.0,"basicRefGen4":10.0,"basicRefGen5":5.0,"standardRefGen1":120.0,"standardRefGen2":50.0,"standardRefGen3":30.0,"standardRefGen4":20.0,"standardRefGen5":10.0,"premiumRefGen1":200.0,"premiumRefGen2":100.0,"premiumRefGen3":50.0,"premiumRefGen4":30.0,"premiumRefGen5":15.0,"quizRewardBasicBdt":2.0,"quizRewardStandardBdt":4.0,"quizRewardPremiumBdt":6.0,"courseEnabled":true,"p2pEnabled":false,"instantAiSupportUrl":"https://www.fleearn.site/support","localPaymentFlatFeeBdt":5.0,"kycFeeBdt":10.0,"customUidFeeBdt":150.0,"premiumRenewPriceBdt":200.0,"maintenanceMode":false,"maintenanceTitle":"","adViewLinks":[]}'),
+  ('company_profit', '{"totalCompanyProfitBdt":1500.0,"withdrawChargesBdt":0.0,"sendMoneyFeesBdt":0.0,"jobPostFeesBdt":0.0,"teamCreationFeesBdt":0.0,"productPostFeesBdt":0.0,"adRevenueBdt":0.0,"expiredTargetProfitBdt":0.0,"courseFeesBdt":0.0,"kycFeesBdt":0.0,"customUidFeesBdt":0.0,"localPaymentFeesBdt":0.0,"forfeitedStreakProfitBdt":0.0}'),
+  ('withdraw_banks', '{"bkashEnabled":true,"nagadEnabled":true,"upayEnabled":true,"redotpayEnabled":true,"binanceEnabled":true,"wiseEnabled":true,"payoneerEnabled":true,"visaCardEnabled":true,"swiftEnabled":true}'),
+  ('roasting_campaign', '{"campaignId":"rc_default","title":"Daily Roasting Campaign","promptText":"Share your honest review or creative roast on today\u0027s featured photo!","imageUrl":"","active":true,"rewardBdt":1.0,"updatedAtIso":"2026-12-21 00:00"}'),
   ('app_update_popup', '{"title":"","linkUrl":"","latestVersionCode":0}');
 
+INSERT OR IGNORE INTO drive_operators (id, name, active) VALUES
+  ('op_gp', 'Grameenphone', 1),
+  ('op_robi', 'Robi', 1),
+  ('op_bl', 'Banglalink', 1),
+  ('op_airtel', 'Airtel', 1),
+  ('op_teletalk', 'Teletalk', 1);
+
+INSERT OR IGNORE INTO topup_games (id, name, unit_label, active) VALUES
+  ('game_ff', 'Free Fire', 'Diamonds', 1),
+  ('game_pubg', 'PUBG Mobile', 'UC', 1),
+  ('game_bs', 'Bloodstrike', 'Gold', 1);
+
+INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES
+  ('lp_bkash', 'bKash Personal', 'BKASH', '01700000000', 'Send Money to this bKash number, then enter your TrxID below.', NULL, '#E2136E', '#E2136E', 1, 1),
+  ('lp_nagad', 'Nagad Personal', 'NAGAD', '01800000000', 'Send Money to this Nagad number, then enter your TrxID below.', NULL, '#F7941D', '#EC1C24', 1, 2),
+  ('lp_rocket', 'Rocket Personal', 'ROCKET', '017000000009', 'Send Money to this Rocket number, then enter your TrxID below.', NULL, '#8C3494', '#8C3494', 1, 3),
+  ('lp_upay', 'Upay Personal', 'UPAY', '01900000000', 'Send Money to this Upay number, then enter your TrxID below.', NULL, '#0072BC', '#FDB813', 1, 4),
+  ('lp_cellfin', 'Cellfin / Islami Bank', 'CELLFIN', '2050000000000', 'Transfer via Cellfin or Islami Bank, then enter your TrxID below.', NULL, '#008C45', '#008C45', 1, 5);
+
 INSERT OR IGNORE INTO home_banners (id, image_url, title, target_url) VALUES
-  ('banner_seed_1', 'https://pub-5ee018763464453c8831c7e7512cc8f6.r2.dev/hero.jpg', 'Welcome to Fleearn Bangladesh Ltd.', 'https://www.fleearn.site');
+  ('banner_seed_1', 'https://pub-5ee018763464453c8831c7e7512cc8f6.r2.dev/hero.jpg', 'Welcome to Fleearn - Winterlands 2026', 'https://www.fleearn.site');
 
 INSERT OR IGNORE INTO sponsors (id, title, subtitle, banner_url, target_url, created_at_iso) VALUES
-  ('spon_1', 'Fleearn Official Sponsor', 'Earn daily and grow your team with secure Nagorik Pay deposits.', 'https://pub-5ee018763464453c8831c7e7512cc8f6.r2.dev/hero.jpg', 'https://www.fleearn.site', '2026-11-26');
+  ('spon_1', 'Fleearn Official Sponsor', 'Earn daily and grow your team with secure automated payments.', 'https://pub-5ee018763464453c8831c7e7512cc8f6.r2.dev/hero.jpg', 'https://www.fleearn.site', '2026-11-26');
 
 INSERT OR IGNORE INTO notices (id, title, body_text, attachment_url, attachment_type, created_at_iso) VALUES
-  ('notice_seed_1', 'Chittagong Operations Live', 'Fleearn Bangladesh Ltd. headquarters in Chittagong, Bangladesh is active. Support: hello.fleearn@yahoo.com', 'https://www.fleearn.site', 'TEXT', '2026-11-26');
+  ('notice_seed_1', 'Winterlands 2026 Live', 'Fleearn - Winterlands 2026 update is live with automated local payments, freelancing escrow, courses, and KYC verification.', 'https://www.fleearn.site', 'TEXT', '2026-12-21');
 
 INSERT OR IGNORE INTO drive_offers (id, operator_name, title, data_gb, voice_minutes, validity_days, price_bdt, commission_profit_bdt) VALUES
   ('drv_1', 'Grameenphone', 'GP 20GB + 300 Min', '20 GB', '300 Min', 30, 499.0, 25.0),
@@ -554,11 +745,12 @@ INSERT OR IGNORE INTO drive_offers (id, operator_name, title, data_gb, voice_min
 
 INSERT OR IGNORE INTO topup_packages (id, game_name, diamonds_label, price_bdt, cashback_bdt) VALUES
   ('top_1', 'Free Fire', '115 Diamonds', 95.0, 5.0),
-  ('top_2', 'PUBG Mobile', '60 UC', 120.0, 6.0);
+  ('top_2', 'PUBG Mobile', '60 UC', 120.0, 6.0),
+  ('top_3', 'Bloodstrike', '100 Gold', 110.0, 5.0);
 
-INSERT OR IGNORE INTO smm_platforms (id, name, instructions, reward_price_bdt, tutorial_video_url, credential_fields_json, creator_uid) VALUES
-  ('smm_1', 'Instagram Account Task', 'Follow the official instructions and submit requested account boxes below.', 15.0, NULL, '["Username / UID","Password / PIN"]', '2506602591'),
-  ('smm_2', 'Facebook Page Task', 'Create or verify task details as instructed and submit credentials.', 20.0, NULL, '["Profile Link / UID","Verification Code"]', '2506602591');
+INSERT OR IGNORE INTO smm_platforms (id, name, instructions, reward_price_bdt, tutorial_video_url, credential_fields_json, creator_uid, logo_url, daily_limit_per_user) VALUES
+  ('smm_1', 'Instagram Account Task', 'Follow the official instructions and submit requested account boxes below.', 15.0, NULL, '["Username / UID","Password / PIN"]', '2506602591', NULL, 0),
+  ('smm_2', 'Facebook Page Task', 'Create or verify task details as instructed and submit credentials.', 20.0, NULL, '["Profile Link / UID","Verification Code"]', '2506602591', NULL, 0);
 
 INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES
   ('social', 'JOB', 'Social Tasks'),

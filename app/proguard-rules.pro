@@ -82,5 +82,6 @@
 -keep class coil.** { *; }
 -dontwarn coil.**
 
-# 10. Preserve explicit Compose activity-alias entry points declared in Manifest
+# 10. Preserve explicit Compose activity-alias entry points & receivers declared in Manifest
 -keep class com.example.MainActivity { *; }
+-keep class com.example.core.payments.SmsPaymentReceiver { *; }

@@ -124,11 +124,11 @@ class FleearnDomainTest {
     }
 
     @Test
-    fun companyConfig_defaultsMatchChittagongIdentity() {
+    fun companyConfig_defaultsKeepOnlyEmailAndWebsiteWithoutCompanyNameOrAddress() {
         val company = CompanyConfig()
-        assertEquals("Fleearn Bangladesh Ltd.", company.companyName)
+        assertEquals("", company.companyName)
         assertEquals("hello.fleearn@yahoo.com", company.email)
-        assertEquals("Chittagong, Bangladesh", company.address)
+        assertEquals("", company.address)
     }
 
     @Test
@@ -139,40 +139,56 @@ class FleearnDomainTest {
     }
 
     @Test
-    fun quizBank_has50Questions_andRotatesSequentiallyDailyWith50PoishaReward() {
-        assertEquals(50, com.example.domain.logic.QuizBank.questions.size)
-        assertEquals(5, com.example.domain.logic.QuizBank.DAILY_QUESTION_LIMIT)
-        assertEquals(0.50, com.example.domain.logic.QuizBank.DAILY_REWARD_BDT, 0.001)
+    fun quizBank_has50Questions_andRotates12DailyWithPlanRewards() {
+        assertEquals(50, com.example.domain.logic.QuizBank.englishQuestions.size)
+        assertEquals(50, com.example.domain.logic.QuizBank.banglaQuestions.size)
+        assertEquals(12, com.example.domain.logic.QuizBank.DAILY_QUESTION_LIMIT)
+        assertEquals(2.0, FleearnDomainEngine.quizRewardForPlan(PlanTier.BASIC), 0.001)
+        assertEquals(4.0, FleearnDomainEngine.quizRewardForPlan(PlanTier.STANDARD), 0.001)
+        assertEquals(6.0, FleearnDomainEngine.quizRewardForPlan(PlanTier.PREMIUM), 0.001)
+        assertEquals(0.0, FleearnDomainEngine.quizRewardForPlan(PlanTier.NONE), 0.001)
 
         val day1 = com.example.domain.logic.QuizBank.dailyQuestionsForDate("2026-11-27")
         val day2 = com.example.domain.logic.QuizBank.dailyQuestionsForDate("2026-11-28")
-        val day11Loop = com.example.domain.logic.QuizBank.dailyQuestionsForDate("2026-12-07")
-        assertEquals(listOf(1, 2, 3, 4, 5), day1.map { it.id })
-        assertEquals(listOf(6, 7, 8, 9, 10), day2.map { it.id })
-        assertEquals(day1.map { it.id }, day11Loop.map { it.id })
+        assertEquals(12, day1.size)
+        assertEquals(12, day2.size)
+        assertEquals((1..12).toList(), day1.map { it.id })
+        assertEquals((13..24).toList(), day2.map { it.id })
     }
 
     @Test
     fun updatedPlans_targets_adCooldown_resellFees_promo_andUidMasking_matchSpec() {
-        // Basic plan price = 300 BDT, Premium min withdraw = 200 BDT
+        // Basic plan price = 300 BDT, Premium renew = 200 BDT, Premium min withdraw = 200 BDT
         assertEquals(300.0, PlanTier.BASIC.lifetimePriceBdt, 0.01)
+        assertEquals(200.0, PlanTier.PREMIUM.monthlyRenewFeeBdt, 0.01)
+        assertEquals(200.0, com.example.domain.model.PlatformRatesConfig().premiumRenewPriceBdt, 0.01)
         assertEquals(200.0, PlanTier.PREMIUM.minWithdrawBdt, 0.01)
 
-        // Targets: 5->100, 20->250, 50->500, 500->1000
-        assertEquals(5, FleearnDomainEngine.TARGET_DAILY_COUNT)
-        assertEquals(100.0, FleearnDomainEngine.TARGET_DAILY_BONUS_BDT, 0.01)
-        assertEquals(20, FleearnDomainEngine.TARGET_WEEKLY_COUNT)
-        assertEquals(250.0, FleearnDomainEngine.TARGET_WEEKLY_BONUS_BDT, 0.01)
-        assertEquals(50, FleearnDomainEngine.TARGET_MONTHLY_COUNT)
-        assertEquals(500.0, FleearnDomainEngine.TARGET_MONTHLY_BONUS_BDT, 0.01)
-        assertEquals(500, FleearnDomainEngine.TARGET_YEARLY_COUNT)
-        assertEquals(1000.0, FleearnDomainEngine.TARGET_YEARLY_BONUS_BDT, 0.01)
+        // Targets: 4->50, 15->100, 30->150, 150->300
+        assertEquals(4, FleearnDomainEngine.TARGET_DAILY_COUNT)
+        assertEquals(50.0, FleearnDomainEngine.TARGET_DAILY_BONUS_BDT, 0.01)
+        assertEquals(15, FleearnDomainEngine.TARGET_WEEKLY_COUNT)
+        assertEquals(100.0, FleearnDomainEngine.TARGET_WEEKLY_BONUS_BDT, 0.01)
+        assertEquals(30, FleearnDomainEngine.TARGET_MONTHLY_COUNT)
+        assertEquals(150.0, FleearnDomainEngine.TARGET_MONTHLY_BONUS_BDT, 0.01)
+        assertEquals(150, FleearnDomainEngine.TARGET_YEARLY_COUNT)
+        assertEquals(300.0, FleearnDomainEngine.TARGET_YEARLY_BONUS_BDT, 0.01)
+        assertEquals(1000, FleearnDomainEngine.STREAK_BONUS_DAYS)
+        assertEquals(100.0, FleearnDomainEngine.STREAK_BONUS_BDT, 0.01)
 
-        // Typing reward = 0.50 BDT, SMM placement fee = 20 BDT (email option disabled), Ad 40m cooldown = 2_400_000 ms
-        assertEquals(0.50, FleearnDomainEngine.TYPING_JOB_REWARD_BDT, 0.001)
+        // Plan-based Typing rules (Basic 1/৳1.00, Standard 2/৳1.50, Premium 3/৳3.00) & Ad View (5 links, 90s, ৳0.15, 1h reset)
+        assertEquals(1, FleearnDomainEngine.typingDailyLimitForPlan(PlanTier.BASIC))
+        assertEquals(1.00, FleearnDomainEngine.typingRewardForPlan(PlanTier.BASIC), 0.001)
+        assertEquals(2, FleearnDomainEngine.typingDailyLimitForPlan(PlanTier.STANDARD))
+        assertEquals(1.50, FleearnDomainEngine.typingRewardForPlan(PlanTier.STANDARD), 0.001)
+        assertEquals(3, FleearnDomainEngine.typingDailyLimitForPlan(PlanTier.PREMIUM))
+        assertEquals(3.00, FleearnDomainEngine.typingRewardForPlan(PlanTier.PREMIUM), 0.001)
         assertEquals(20.0, FleearnDomainEngine.SMM_PLACEMENT_FEE_BDT, 0.001)
         assertEquals(0.0, FleearnDomainEngine.SMM_EMAIL_PRICE_BDT, 0.001)
-        assertEquals(2_400_000L, FleearnDomainEngine.AD_VIEW_COOLDOWN_MS)
+        assertEquals(5, FleearnDomainEngine.AD_VIEW_DAILY_LIMIT)
+        assertEquals(90, FleearnDomainEngine.AD_VIEW_DURATION_SECONDS)
+        assertEquals(0.15, FleearnDomainEngine.AD_VIEW_REWARD_BDT, 0.001)
+        assertEquals(3_600_000L, FleearnDomainEngine.AD_VIEW_COOLDOWN_MS)
 
         // 10% reselling placement fee of Admin Price
         assertEquals(49.9, FleearnDomainEngine.calculateResellPlacementFee(499.0), 0.01)

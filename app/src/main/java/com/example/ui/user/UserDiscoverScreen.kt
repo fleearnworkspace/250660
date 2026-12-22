@@ -90,7 +90,7 @@ fun UserDiscoverScreen(
     @Suppress("UNUSED_PARAMETER") recentThreads: List<E2EMessageEntity> = emptyList(),
     @Suppress("UNUSED_PARAMETER") callLogs: List<CallLogEntity> = emptyList(),
     @Suppress("UNUSED_PARAMETER") blockedUids: List<BlockedUidEntity> = emptyList(),
-    @Suppress("UNUSED_PARAMETER") activePeerLookup: PeerKeyLookupResponse? = null,
+    activePeerLookup: PeerKeyLookupResponse? = null,
     @Suppress("UNUSED_PARAMETER") discoverAdmins: List<PeerKeyLookupResponse> = emptyList(),
     discoverGroups: List<DiscoverGroup> = emptyList(),
     activeGroupMessages: List<DiscoverGroupMessage> = emptyList(),
@@ -103,7 +103,7 @@ fun UserDiscoverScreen(
     onNotificationsClick: () -> Unit,
     onDepositClick: () -> Unit,
     onUpgradeToPremiumClick: () -> Unit = {},
-    @Suppress("UNUSED_PARAMETER") onLookupUid: (String) -> Unit = {},
+    onLookupUid: (String) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onLoadAdmins: () -> Unit = {},
     onLoadGroups: (String?) -> Unit = {},
     onLoadGroupMessages: (String) -> Unit = {},
@@ -352,7 +352,7 @@ fun UserDiscoverScreen(
             unreadNotificationCount = unreadNotificationCount
         )
 
-        // 5-digit Group ID Search Bar
+        // 5-digit Group ID OR User UID Search Bar (Premium)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -363,14 +363,24 @@ fun UserDiscoverScreen(
             FleearnCompactSearchField(
                 value = groupSearch,
                 onValueChange = {
-                    val clean = it.filter(Char::isDigit).take(5)
+                    val clean = it.filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(16)
                     groupSearch = clean
-                    if (clean.length == 5 || clean.isEmpty()) {
-                        onLoadGroups(clean.ifBlank { null })
+                    when {
+                        clean.isEmpty() -> {
+                            onLoadGroups(null)
+                            onLookupUid("")
+                        }
+                        clean.length == 5 && clean.all(Char::isDigit) -> {
+                            onLoadGroups(clean)
+                            onLookupUid("")
+                        }
+                        clean.length >= 6 -> {
+                            onLookupUid(clean)
+                        }
                     }
                 },
-                placeholder = "Search 5-digit Group ID",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                placeholder = "Search Group ID (5) or User UID",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 modifier = Modifier.weight(1f),
                 testTag = "discover_uid_search"
             )
@@ -379,17 +389,74 @@ fun UserDiscoverScreen(
                     onClick = {
                         groupSearch = ""
                         onLoadGroups(null)
+                        onLookupUid("")
                     },
                     modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Icon(Icons.Filled.Close, contentDescription = "Clear Search")
                 }
             }
-            if (groupSearch.length == 5) {
+            if (groupSearch.length >= 5) {
                 FleearnPrimaryButton(
                     text = "Find",
-                    onClick = { onLoadGroups(groupSearch) }
+                    onClick = {
+                        if (groupSearch.length == 5 && groupSearch.all(Char::isDigit)) {
+                            onLoadGroups(groupSearch)
+                        } else {
+                            onLookupUid(groupSearch.trim())
+                        }
+                    }
                 )
+            }
+        }
+
+        // Direct Private Chat result when Premium user searches a User UID
+        if (groupSearch.length >= 6 && activePeerLookup != null && activePeerLookup.uid != me?.uid) {
+            Spacer(Modifier.height(10.dp))
+            FleearnLuxuryCard(
+                borderColor = FleearnMagenta.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("discover_peer_search_result_${activePeerLookup.uid}")
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    UserAvatarCircle(
+                        photoUrl = activePeerLookup.photoUrl,
+                        displayName = activePeerLookup.name,
+                        size = 44.dp
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activePeerLookup.name,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "UID: ${activePeerLookup.uid} • ${activePeerLookup.activePlan}",
+                            fontFamily = LocalFleearnFontFamily.current,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FleearnMagentaBright
+                        )
+                    }
+                    FleearnPrimaryButton(
+                        text = "Message",
+                        icon = Icons.Filled.Chat,
+                        onClick = {
+                            val myUid = me?.uid.orEmpty()
+                            if (myUid.isNotBlank()) {
+                                onOpenPublisherChat(
+                                    myUid,
+                                    activePeerLookup.uid,
+                                    activePeerLookup.name.ifBlank { activePeerLookup.uid }
+                                )
+                            }
+                        },
+                        testTag = "discover_peer_message_btn"
+                    )
+                }
             }
         }
 
@@ -494,7 +561,7 @@ fun UserDiscoverScreen(
                             )
                         }
                         Text(
-                            text = "Fleearn Bangladesh Ltd.",
+                            text = "Verified Community",
                             style = MaterialTheme.typography.labelSmall,
                             color = ext.goldAccent,
                             fontWeight = FontWeight.Bold

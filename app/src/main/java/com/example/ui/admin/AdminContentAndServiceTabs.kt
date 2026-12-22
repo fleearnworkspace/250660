@@ -522,22 +522,38 @@ fun AdminServicesAndSettingsTab(
                         var typingReward by remember(r) { mutableStateOf(r.typingJobRewardBdt.toString()) }
                         var typingTopic by remember(r) { mutableStateOf(r.typingJobTitle) }
                         var adReward by remember(r) { mutableStateOf(r.adViewRewardBdt.toString()) }
+                        var premRenewPrice by remember(r) { mutableStateOf(r.premiumRenewPriceBdt.toString()) }
                         var ref1 by remember(r) { mutableStateOf(r.referralGen1Bdt.toString()) }
                         var ref2 by remember(r) { mutableStateOf(r.referralGen2Bdt.toString()) }
                         var ref3 by remember(r) { mutableStateOf(r.referralGen3Bdt.toString()) }
+                        var ref4 by remember(r) { mutableStateOf(r.referralGen4Bdt.toString()) }
+                        var ref5 by remember(r) { mutableStateOf(r.referralGen5Bdt.toString()) }
+                        var bRef1 by remember(r) { mutableStateOf(r.basicRefGen1.toString()) }
+                        var bRef2 by remember(r) { mutableStateOf(r.basicRefGen2.toString()) }
+                        var bRef3 by remember(r) { mutableStateOf(r.basicRefGen3.toString()) }
+                        var bRef4 by remember(r) { mutableStateOf(r.basicRefGen4.toString()) }
+                        var bRef5 by remember(r) { mutableStateOf(r.basicRefGen5.toString()) }
+                        var sRef1 by remember(r) { mutableStateOf(r.standardRefGen1.toString()) }
+                        var sRef2 by remember(r) { mutableStateOf(r.standardRefGen2.toString()) }
+                        var sRef3 by remember(r) { mutableStateOf(r.standardRefGen3.toString()) }
+                        var sRef4 by remember(r) { mutableStateOf(r.standardRefGen4.toString()) }
+                        var sRef5 by remember(r) { mutableStateOf(r.standardRefGen5.toString()) }
+                        var pRef1 by remember(r) { mutableStateOf(r.premiumRefGen1.toString()) }
+                        var pRef2 by remember(r) { mutableStateOf(r.premiumRefGen2.toString()) }
+                        var pRef3 by remember(r) { mutableStateOf(r.premiumRefGen3.toString()) }
+                        var pRef4 by remember(r) { mutableStateOf(r.premiumRefGen4.toString()) }
+                        var pRef5 by remember(r) { mutableStateOf(r.premiumRefGen5.toString()) }
+                        var typingLimit by remember(r) { mutableStateOf(r.typingDailyLimit.toString()) }
+                        var aiSupportUrl by remember(r) { mutableStateOf(r.instantAiSupportUrl) }
                         var courseEnabled by remember(r) { mutableStateOf(r.courseEnabled) }
                         var p2pEnabled by remember(r) { mutableStateOf(r.p2pEnabled) }
                         var maintenanceMode by remember(r) { mutableStateOf(r.maintenanceMode) }
                         var maintTitle by remember(r) { mutableStateOf(r.maintenanceTitle) }
 
                         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
-                            Text("Company Information", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
+                            Text("Platform Contact Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
                             Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(value = cName, onValueChange = { cName = it }, label = { Text("Company Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedTextField(value = cEmail, onValueChange = { cEmail = it }, label = { Text("Company Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedTextField(value = cAddr, onValueChange = { cAddr = it }, label = { Text("Company Address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = cEmail, onValueChange = { cEmail = it }, label = { Text("Support Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             Spacer(Modifier.height(6.dp))
                             OutlinedTextField(value = cWeb, onValueChange = { cWeb = it }, label = { Text("Website") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
@@ -560,18 +576,75 @@ fun AdminServicesAndSettingsTab(
                             }
                             Spacer(Modifier.height(6.dp))
                             OutlinedTextField(
+                                value = premRenewPrice,
+                                onValueChange = { premRenewPrice = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                                label = { Text("Premium Monthly Renew Price (BDT)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("admin_premium_renew_price_input")
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
                                 value = typingTopic,
                                 onValueChange = { typingTopic = it },
                                 label = { Text("Daily Typing Job Topic / Title") },
-                                placeholder = { Text("আজকের টাইপিং জবের বিষয় লিখুন...") },
+                                placeholder = { Text("Enter today's typing job topic...") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("admin_typing_topic_input")
                             )
                             Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(value = ref1, onValueChange = { ref1 = it }, label = { Text("Ref G1") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                                OutlinedTextField(value = ref2, onValueChange = { ref2 = it }, label = { Text("Ref G2") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                                OutlinedTextField(value = ref3, onValueChange = { ref3 = it }, label = { Text("Ref G3") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                            OutlinedTextField(
+                                value = typingLimit,
+                                onValueChange = { typingLimit = it.filter(Char::isDigit) },
+                                label = { Text("Typing Jobs Per Day Limit") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = aiSupportUrl,
+                                onValueChange = { aiSupportUrl = it },
+                                label = { Text("Instant AI Support URL") },
+                                placeholder = { Text("https://...") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text("5-Gen Referral Commission — Basic Plan (BDT)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedTextField(value = bRef1, onValueChange = { bRef1 = it }, label = { Text("G1") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = bRef2, onValueChange = { bRef2 = it }, label = { Text("G2") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = bRef3, onValueChange = { bRef3 = it }, label = { Text("G3") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = bRef4, onValueChange = { bRef4 = it }, label = { Text("G4") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = bRef5, onValueChange = { bRef5 = it }, label = { Text("G5") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("5-Gen Referral Commission — Standard Plan (BDT)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedTextField(value = sRef1, onValueChange = { sRef1 = it }, label = { Text("G1") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = sRef2, onValueChange = { sRef2 = it }, label = { Text("G2") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = sRef3, onValueChange = { sRef3 = it }, label = { Text("G3") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = sRef4, onValueChange = { sRef4 = it }, label = { Text("G4") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = sRef5, onValueChange = { sRef5 = it }, label = { Text("G5") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("5-Gen Referral Commission — Premium Plan (BDT)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedTextField(value = pRef1, onValueChange = { pRef1 = it }, label = { Text("G1") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = pRef2, onValueChange = { pRef2 = it }, label = { Text("G2") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = pRef3, onValueChange = { pRef3 = it }, label = { Text("G3") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = pRef4, onValueChange = { pRef4 = it }, label = { Text("G4") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = pRef5, onValueChange = { pRef5 = it }, label = { Text("G5") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("Fallback Referral Gen 1-5", style = MaterialTheme.typography.labelSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedTextField(value = ref1, onValueChange = { ref1 = it }, label = { Text("G1") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = ref2, onValueChange = { ref2 = it }, label = { Text("G2") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = ref3, onValueChange = { ref3 = it }, label = { Text("G3") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = ref4, onValueChange = { ref4 = it }, label = { Text("G4") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = ref5, onValueChange = { ref5 = it }, label = { Text("G5") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
                             }
 
                             Spacer(Modifier.height(8.dp))
@@ -592,28 +665,48 @@ fun AdminServicesAndSettingsTab(
                                 value = maintTitle,
                                 onValueChange = { maintTitle = it },
                                 label = { Text("Maintenance Title / Notice") },
-                                placeholder = { Text("যেমন: সার্ভার আপডেট চলছে...") },
+                                placeholder = { Text("e.g. Server maintenance in progress...") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("admin_maintenance_title_input")
                             )
 
                             Spacer(Modifier.height(10.dp))
                             FleearnPrimaryButton(
-                                text = "Save Company & Platform Settings",
-                                enabled = cName.isNotBlank() && cEmail.isNotBlank() && cAddr.isNotBlank(),
+                                text = "Save Platform Settings",
+                                enabled = cEmail.isNotBlank(),
                                 onClick = {
                                     val updatedCompany = CompanyConfig(cName.trim(), cEmail.trim(), cAddr.trim(), cWeb.trim())
-                                    val updatedRates = PlatformRatesConfig(
+                                    val updatedRates = r.copy(
                                         sendMoneyFeeBdt = sendFee.toDoubleOrNull() ?: r.sendMoneyFeeBdt,
                                         jobPostFeeRate = jobRate.toDoubleOrNull() ?: r.jobPostFeeRate,
                                         teamCreateFeeBdt = teamFee.toDoubleOrNull() ?: r.teamCreateFeeBdt,
                                         productPostFeeBdt = prodFee.toDoubleOrNull() ?: r.productPostFeeBdt,
                                         typingJobRewardBdt = typingReward.toDoubleOrNull() ?: r.typingJobRewardBdt,
+                                        typingDailyLimit = typingLimit.toIntOrNull()?.coerceIn(1, 20) ?: r.typingDailyLimit,
                                         typingJobTitle = typingTopic.trim(),
                                         adViewRewardBdt = adReward.toDoubleOrNull() ?: r.adViewRewardBdt,
+                                        premiumRenewPriceBdt = premRenewPrice.toDoubleOrNull() ?: r.premiumRenewPriceBdt,
                                         referralGen1Bdt = ref1.toDoubleOrNull() ?: r.referralGen1Bdt,
                                         referralGen2Bdt = ref2.toDoubleOrNull() ?: r.referralGen2Bdt,
                                         referralGen3Bdt = ref3.toDoubleOrNull() ?: r.referralGen3Bdt,
+                                        referralGen4Bdt = ref4.toDoubleOrNull() ?: r.referralGen4Bdt,
+                                        referralGen5Bdt = ref5.toDoubleOrNull() ?: r.referralGen5Bdt,
+                                        basicRefGen1 = bRef1.toDoubleOrNull() ?: r.basicRefGen1,
+                                        basicRefGen2 = bRef2.toDoubleOrNull() ?: r.basicRefGen2,
+                                        basicRefGen3 = bRef3.toDoubleOrNull() ?: r.basicRefGen3,
+                                        basicRefGen4 = bRef4.toDoubleOrNull() ?: r.basicRefGen4,
+                                        basicRefGen5 = bRef5.toDoubleOrNull() ?: r.basicRefGen5,
+                                        standardRefGen1 = sRef1.toDoubleOrNull() ?: r.standardRefGen1,
+                                        standardRefGen2 = sRef2.toDoubleOrNull() ?: r.standardRefGen2,
+                                        standardRefGen3 = sRef3.toDoubleOrNull() ?: r.standardRefGen3,
+                                        standardRefGen4 = sRef4.toDoubleOrNull() ?: r.standardRefGen4,
+                                        standardRefGen5 = sRef5.toDoubleOrNull() ?: r.standardRefGen5,
+                                        premiumRefGen1 = pRef1.toDoubleOrNull() ?: r.premiumRefGen1,
+                                        premiumRefGen2 = pRef2.toDoubleOrNull() ?: r.premiumRefGen2,
+                                        premiumRefGen3 = pRef3.toDoubleOrNull() ?: r.premiumRefGen3,
+                                        premiumRefGen4 = pRef4.toDoubleOrNull() ?: r.premiumRefGen4,
+                                        premiumRefGen5 = pRef5.toDoubleOrNull() ?: r.premiumRefGen5,
+                                        instantAiSupportUrl = aiSupportUrl.trim(),
                                         courseEnabled = courseEnabled,
                                         p2pEnabled = p2pEnabled,
                                         maintenanceMode = maintenanceMode,
@@ -638,12 +731,17 @@ fun AdminServicesAndSettingsTab(
                         )
                     }
                     items(dashboard?.promoCodes.orEmpty(), key = { it.id }) { promo ->
+                        val modeBadge = if (promo.promoType == "LIMITED") {
+                            "LIMITED (${promo.usedCount}/${promo.maxUses})"
+                        } else {
+                            "PERMANENT (${promo.usedCount} used)"
+                        }
                         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(promo.code, fontFamily = LocalFleearnFontFamily.current, fontWeight = FontWeight.Bold, color = FleearnMagentaBright)
                                     Text(
-                                        "Discount: ${promo.discountBdt} BDT • ${if (promo.active) "ACTIVE" else "INACTIVE"}",
+                                        "Discount: ${promo.discountBdt} BDT • $modeBadge • ${if (promo.active) "ACTIVE" else "INACTIVE"}",
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
@@ -671,14 +769,14 @@ fun AdminServicesAndSettingsTab(
 
                         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                "Ad View Links (5 Links • 40-Min Reset)",
+                                "Ad View Links (5 Links · 1h Reset)",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = FleearnMagentaBright
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "Set 5 sponsored URLs. Users earn 0.10 BDT (10 Poisha) after browsing each link for 2 minutes inside the app (5 links cycle resets every 40 minutes).",
+                                "Set 5 sponsored URLs. Users earn 0.15 BDT (15 Poisha) after staying 1m 30s on each link (resets every 1 hour).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -745,7 +843,12 @@ fun AdminServicesAndSettingsTab(
                         val currentBanks = dashboard?.withdrawBanks ?: WithdrawBankSettings()
                         var bkash by remember(currentBanks) { mutableStateOf(currentBanks.bkashEnabled) }
                         var nagad by remember(currentBanks) { mutableStateOf(currentBanks.nagadEnabled) }
+                        var upay by remember(currentBanks) { mutableStateOf(currentBanks.upayEnabled) }
                         var redotpay by remember(currentBanks) { mutableStateOf(currentBanks.redotpayEnabled) }
+                        var binance by remember(currentBanks) { mutableStateOf(currentBanks.binanceEnabled) }
+                        var wise by remember(currentBanks) { mutableStateOf(currentBanks.wiseEnabled) }
+                        var payoneer by remember(currentBanks) { mutableStateOf(currentBanks.payoneerEnabled) }
+                        var visa by remember(currentBanks) { mutableStateOf(currentBanks.visaCardEnabled) }
                         var swift by remember(currentBanks) { mutableStateOf(currentBanks.swiftEnabled) }
 
                         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
@@ -771,8 +874,28 @@ fun AdminServicesAndSettingsTab(
                                 Switch(checked = nagad, onCheckedChange = { nagad = it })
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Upay Withdrawal")
+                                Switch(checked = upay, onCheckedChange = { upay = it })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Redotpay (UID / Email)")
                                 Switch(checked = redotpay, onCheckedChange = { redotpay = it })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Binance Pay (UID / Email)")
+                                Switch(checked = binance, onCheckedChange = { binance = it })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Wise Transfer")
+                                Switch(checked = wise, onCheckedChange = { wise = it })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Payoneer Account")
+                                Switch(checked = payoneer, onCheckedChange = { payoneer = it })
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("VISA Card Withdrawal")
+                                Switch(checked = visa, onCheckedChange = { visa = it })
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Swift Bank Transfer")
@@ -782,7 +905,19 @@ fun AdminServicesAndSettingsTab(
                             FleearnPrimaryButton(
                                 text = "Save Bank Controls",
                                 onClick = {
-                                    onUpdateWithdrawBanks(WithdrawBankSettings(bkash, nagad, redotpay, swift))
+                                    onUpdateWithdrawBanks(
+                                        WithdrawBankSettings(
+                                            bkashEnabled = bkash,
+                                            nagadEnabled = nagad,
+                                            upayEnabled = upay,
+                                            redotpayEnabled = redotpay,
+                                            binanceEnabled = binance,
+                                            wiseEnabled = wise,
+                                            payoneerEnabled = payoneer,
+                                            visaCardEnabled = visa,
+                                            swiftEnabled = swift
+                                        )
+                                    )
                                 },
                                 modifier = Modifier.fillMaxWidth().testTag("admin_save_withdraw_banks_btn")
                             )
@@ -949,7 +1084,7 @@ fun AdminServicesAndSettingsTab(
                                 modifier = Modifier.weight(1f).height(52.dp).testTag("admin_view_smm_submissions_btn")
                             ) {
                                 Text(
-                                    if (pendingCount > 0) "সাবমিশন দেখুন ($pendingCount)" else "সাবমিশন দেখুন",
+                                    if (pendingCount > 0) "View Submissions ($pendingCount)" else "View Submissions",
                                     fontWeight = FontWeight.Bold
                                 )
                             }

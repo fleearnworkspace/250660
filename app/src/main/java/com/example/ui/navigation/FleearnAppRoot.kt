@@ -26,6 +26,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +46,7 @@ import com.example.core.location.UserLocationManager
 import com.example.core.rtc.CallUiState
 import com.example.data.remote.P2pCallSignalInfo
 import com.example.data.remote.SfuCallSessionInfo
+import com.example.domain.model.PlanTier
 import com.example.domain.model.UserNotificationItem
 import com.example.domain.model.UserRole
 import com.example.ui.admin.AdminConsoleScreen
@@ -206,16 +209,21 @@ fun FleearnAppRoot(
         }
     }
 
-    // Regular Users: ONLY once after each explicit Login (never on cached app re-entry), and completely optional.
-    LaunchedEffect(state.pendingUserPostLoginLocationUid, state.currentUser?.uid) {
-        val pendingUid = state.pendingUserPostLoginLocationUid
+    // Regular Users: Mandatory Location & GPS on FIRST login only (when firstLoginLocationDone == false).
+    LaunchedEffect(
+        state.pendingUserPostLoginLocationUid,
+        state.currentUser?.uid,
+        state.currentUser?.firstLoginLocationDone
+    ) {
         val user = state.currentUser
-        if (pendingUid.isNullOrBlank() || user == null || user.uid != pendingUid || user.role != UserRole.USER) {
+        val needsFirstLoginLocation = user != null &&
+            user.role == UserRole.USER &&
+            (!user.firstLoginLocationDone || state.pendingUserPostLoginLocationUid == user.uid)
+        if (!needsFirstLoginLocation || user == null) {
             showUserPostLoginLocationDialog = false
             return@LaunchedEffect
         }
         if (UserLocationManager.isLocationReady(context)) {
-            showUserPostLoginLocationDialog = false
             val captured = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
             if (captured != null) {
                 viewModel.syncUserLocation(
@@ -224,8 +232,11 @@ fun FleearnAppRoot(
                     address = captured.address,
                     eventType = "LOGIN"
                 )
+                showUserPostLoginLocationDialog = false
+                viewModel.dismissUserPostLoginLocationPrompt()
+            } else {
+                showUserPostLoginLocationDialog = true
             }
-            viewModel.dismissUserPostLoginLocationPrompt()
         } else {
             showUserPostLoginLocationDialog = true
         }
@@ -485,6 +496,21 @@ fun FleearnAppRoot(
                                         isLoadingLocationHistory = state.isLoadingLocationHistory,
                                         onLoadUserLocationHistory = viewModel::loadAdminUserLocationHistory,
                                         onClearUserLocationHistory = viewModel::clearAdminUserLocationHistory,
+                                        adminSmsSyncEnabled = state.preferences.adminSmsSyncEnabled,
+                                        onToggleAdminSmsSync = viewModel::setAdminSmsSyncEnabled,
+                                        onReviewKyc = viewModel::adminReviewKyc,
+                                        onUpsertLocalBank = viewModel::adminUpsertLocalBank,
+                                        onDeleteLocalBank = viewModel::adminDeleteLocalBank,
+                                        onSaveDailyQuiz = viewModel::adminSaveDailyQuiz,
+                                        onUpsertDriveOperator = viewModel::adminUpsertDriveOperator,
+                                        onDeleteDriveOperator = viewModel::adminDeleteDriveOperator,
+                                        onUpsertTopUpGame = viewModel::adminUpsertTopUpGame,
+                                        onDeleteTopUpGame = viewModel::adminDeleteTopUpGame,
+                                        onDeleteTeam = viewModel::adminDeleteTeam,
+                                        onSetCompanyProfit = viewModel::adminSetCompanyProfit,
+                                        onSaveRoastingConfig = viewModel::adminSaveRoastingConfig,
+                                        onReviewRoasting = viewModel::adminReviewRoasting,
+                                        onCopyToast = { viewModel.showMessage(it) },
                                         onLogout = viewModel::logout
                                     )
                                 }
@@ -517,6 +543,12 @@ fun FleearnAppRoot(
                                         onRequestBiometricPin = viewModel::decryptCurrentUserBiometricPin,
                                         onShowError = { viewModel.showMessage(it) },
                                         publisherChats = state.publisherChats,
+                                        freelanceGigs = state.freelanceGigs,
+                                        myFreelanceOrders = state.myFreelanceOrders,
+                                        onLoadFreelanceHub = { q -> viewModel.loadFreelanceHub(q) },
+                                        onOrderGig = viewModel::orderFreelanceGig,
+                                        onDeliverOrder = viewModel::deliverFreelanceOrder,
+                                        onReceiveOrder = viewModel::receiveFreelanceOrder,
                                         onRefreshChats = viewModel::loadPublisherChats,
                                         onNotificationsClick = {
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -633,6 +665,15 @@ fun FleearnAppRoot(
                     )
                 }
 
+                state.winterlandsReceiptInfo?.let { info ->
+                    VerifiedWelcomeScreen(
+                        info = info,
+                        title = "Payment Confirmed",
+                        subtitle = "Your transaction has been verified.\nThank you for choosing Fleearn.",
+                        onContinue = viewModel::dismissWinterlandsReceipt
+                    )
+                }
+
                 state.maintenancePopupTitle?.let { maintTitle ->
                     AlertDialog(
                         onDismissRequest = viewModel::dismissMaintenancePopup,
@@ -654,15 +695,16 @@ fun FleearnAppRoot(
 
                 if (state.showUpdatePopupDialog && state.appUpdatePopup.title.isNotBlank()) {
                     val popup = state.appUpdatePopup
+                    val updateStrings = LocalFleearnStrings.current
                     AlertDialog(
                         onDismissRequest = viewModel::dismissAppUpdatePopup,
                         title = { Text(popup.title, fontWeight = FontWeight.Bold) },
                         text = {
-                            Text("একটি নতুন অ্যাপ আপডেট (v${popup.latestVersionCode}) পাওয়া যাচ্ছে। সেরা অভিজ্ঞতার জন্য এখনই আপডেট করুন।")
+                            Text("${updateStrings.newAppUpdateTitle} (v${popup.latestVersionCode})")
                         },
                         confirmButton = {
                             FleearnPrimaryButton(
-                                text = "Update Now",
+                                text = updateStrings.updateNowLabel,
                                 onClick = {
                                     viewModel.dismissAppUpdatePopup()
                                     val url = popup.linkUrl.trim()
@@ -680,7 +722,7 @@ fun FleearnAppRoot(
                         },
                         dismissButton = {
                             TextButton(onClick = viewModel::dismissAppUpdatePopup) {
-                                Text("Later")
+                                Text(updateStrings.laterLabel)
                             }
                         }
                     )
@@ -742,12 +784,14 @@ fun FleearnAppRoot(
                     )
                 }
 
+                val currentForLoc = state.currentUser
                 if (
                     showUserPostLoginLocationDialog &&
-                    state.currentUser?.role == UserRole.USER &&
-                    state.pendingUserPostLoginLocationUid == state.currentUser?.uid
+                    currentForLoc?.role == UserRole.USER &&
+                    (!currentForLoc.firstLoginLocationDone || state.pendingUserPostLoginLocationUid == currentForLoc.uid)
                 ) {
                     UserPostLoginLocationDialog(
+                        mandatory = !currentForLoc.firstLoginLocationDone,
                         onLocationCaptured = { lat, lng, addr ->
                             viewModel.syncUserLocation(
                                 latitude = lat,
@@ -759,8 +803,10 @@ fun FleearnAppRoot(
                             viewModel.dismissUserPostLoginLocationPrompt()
                         },
                         onSkip = {
-                            showUserPostLoginLocationDialog = false
-                            viewModel.dismissUserPostLoginLocationPrompt()
+                            if (currentForLoc.firstLoginLocationDone) {
+                                showUserPostLoginLocationDialog = false
+                                viewModel.dismissUserPostLoginLocationPrompt()
+                            }
                         }
                     )
                 }
@@ -827,7 +873,7 @@ private fun PublisherContinuousLocationBlockerOverlay(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "পাবলিশার হিসেবে অ্যাপটি ব্যবহার করতে আপনার ফোনের লোকেশন পারমিশন এবং GPS লোকেশন সবসময় চালু রাখা বাধ্যতামূলক। এডমিন লাইভ লোকেশন মনিটরিংয়ের জন্য লোকেশন বন্ধ রাখলে অ্যাপ ব্যবহার করা যাবে না।",
+                    text = "To use the app as a Publisher, your phone's location permission and GPS must remain ON at all times. Admin live location monitoring requires location access to stay active.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -906,6 +952,7 @@ private fun PublisherContinuousLocationBlockerOverlay(
 
 @Composable
 private fun UserPostLoginLocationDialog(
+    mandatory: Boolean = true,
     onLocationCaptured: (latitude: Double, longitude: Double, address: String) -> Unit,
     onSkip: () -> Unit
 ) {
@@ -935,7 +982,7 @@ private fun UserPostLoginLocationDialog(
                     if (captured != null) {
                         onLocationCaptured(captured.latitude, captured.longitude, captured.address)
                     } else {
-                        statusNote = "লোকেশন পাওয়া যায়নি। চাইলে পুনরায় চেষ্টা করুন অথবা Skip করে অ্যাপ ব্যবহার করুন।"
+                        statusNote = "Unable to capture location. Keep GPS ON and try again."
                     }
                 } else {
                     isCapturing = false
@@ -957,11 +1004,15 @@ private fun UserPostLoginLocationDialog(
             if (isGpsOn) {
                 attemptCaptureAndFinish()
             } else {
-                statusNote = "অনুমতি পাওয়া গেছে। এবার GPS অন করলে লোকেশন সেভ হবে, অথবা Skip করতে পারেন।"
+                statusNote = "Permission granted. Please turn ON GPS to complete first login."
             }
         } else {
             permissionDeniedOnce = true
-            statusNote = "লোকেশন পারমিশন দেওয়া হয়নি। এটি বাধ্যতামূলক নয় — চাইলে Skip করে লোকেশন ছাড়াই অ্যাপ ব্যবহার করতে পারেন।"
+            statusNote = if (mandatory) {
+                "Location permission and GPS are mandatory for your first login. Please tap Allow Location or enable it in App Settings."
+            } else {
+                "Location permission was not granted."
+            }
         }
     }
 
@@ -983,24 +1034,28 @@ private fun UserPostLoginLocationDialog(
     }
 
     AlertDialog(
-        onDismissRequest = { if (!isCapturing) onSkip() },
+        onDismissRequest = { if (!mandatory && !isCapturing) onSkip() },
         icon = {
             Icon(
                 imageVector = Icons.Outlined.MyLocation,
-                contentDescription = "Optional Login Location",
+                contentDescription = "First Login Location Required",
                 tint = FleearnMagentaBright
             )
         },
         title = {
             Text(
-                text = "Share Login Location",
+                text = if (mandatory) "Location & GPS Required" else "Share Login Location",
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "লগইনের পর অ্যাডমিনের জন্য আপনার বর্তমান লোকেশন শেয়ার করতে চাইলে একবার লোকেশন অনুমতি দিন। এটি বাধ্যতামূলক নয় — লোকেশন ছাড়াও আপনি স্বাভাবিকভাবে অ্যাপ ব্যবহার করতে পারবেন।",
+                    text = if (mandatory) {
+                        "Location permission and GPS are mandatory for your first login. Once verified, it will no longer be required on future logins."
+                    } else {
+                        "Please allow location access once to share your current login location."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1015,15 +1070,15 @@ private fun UserPostLoginLocationDialog(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Location Permission: ${if (hasPerm) "Allowed" else "Not Allowed (Optional)"}",
+                            text = "Location Permission: ${if (hasPerm) "Allowed" else if (mandatory) "Required" else "Not Allowed"}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (hasPerm) ext.profitGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (hasPerm) ext.profitGreen else MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Phone GPS: ${if (isGpsOn) "ON" else "OFF (Optional)"}",
+                            text = "Phone GPS: ${if (isGpsOn) "ON" else if (mandatory) "Required (OFF)" else "OFF"}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (isGpsOn) ext.profitGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isGpsOn) ext.profitGreen else MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -1094,14 +1149,16 @@ private fun UserPostLoginLocationDialog(
             }
         },
         dismissButton = {
-            TextButton(
-                enabled = !isCapturing,
-                onClick = onSkip,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("user_post_login_loc_skip_btn")
-            ) {
-                Text("Skip")
+            if (!mandatory) {
+                TextButton(
+                    enabled = !isCapturing,
+                    onClick = onSkip,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("user_post_login_loc_skip_btn")
+                ) {
+                    Text("Skip")
+                }
             }
         }
     )
@@ -1193,11 +1250,11 @@ private fun UserPanelRoot(
 
     val navTabs = remember(strings) {
         listOf(
-            NavTabSpec("setting", strings.navSetting, Icons.Outlined.Settings),
+            NavTabSpec("discover", strings.navDiscover, Icons.Outlined.Explore),
             NavTabSpec("job", strings.navJob, Icons.Outlined.WorkOutline),
             NavTabSpec("home", strings.navHome, Icons.Outlined.Home, isBoldCenter = true),
-            NavTabSpec("reselling", strings.navReselling, Icons.Outlined.Storefront),
-            NavTabSpec("discover", strings.navDiscover, Icons.Outlined.Explore)
+            NavTabSpec("reselling", strings.navReselling, Icons.Outlined.Sync),
+            NavTabSpec("setting", strings.navSetting, Icons.Outlined.PersonOutline)
         )
     }
 
@@ -1215,6 +1272,7 @@ private fun UserPanelRoot(
         activeHomeAction = null
         showSendMoneyScreen = false
         jobServiceSubPage = JobServiceSubPage.NONE
+        viewModel.loadLocalPaymentBanks()
         showDepositScreen = true
     }
 
@@ -1284,22 +1342,33 @@ private fun UserPanelRoot(
         BackHandler { jobServiceSubPage = JobServiceSubPage.NONE }
     }
 
-    Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+    var lastInteractionTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        lastInteractionTick = System.currentTimeMillis()
+                    }
+                }
+            }
+    ) {
         when {
             showDepositScreen -> {
-                DepositScreen(
-                    currentBalanceBdt = state.currentUser?.balanceBdt ?: 0.0,
-                    isLoading = state.isLoading,
+                WinterlandsCheckoutScreen(
+                    purposeLabel = "Wallet Deposit",
+                    localFeeBdt = state.ratesConfig.localPaymentFlatFeeBdt,
+                    banks = state.localPaymentBanks,
+                    isSubmitting = state.isLoading,
                     onBack = { showDepositScreen = false },
-                    onViewHistory = {
+                    onCopyFeedback = { viewModel.showMessage(it) },
+                    onVerifyLocalPayment = { trxId, baseAmt, purpose ->
+                        viewModel.verifyLocalPaymentDeposit(trxId, baseAmt, purpose)
                         showDepositScreen = false
-                        activeHomeAction = null
-                        settingsSubPage = SettingsSubPage.TRANSACTIONS
-                        selectedTab = "setting"
-                    },
-                    onInitiateDeposit = { amt ->
-                        showDepositScreen = false
-                        viewModel.initiateNagorikDeposit(amt)
                     }
                 )
             }
@@ -1373,8 +1442,10 @@ private fun UserPanelRoot(
             activeHomeAction == HomeQuickAction.TARGET_BONUS -> {
                 TargetAndBonusScreen(
                     progress = state.targetProgress,
+                    streakCount = state.currentUser?.streakCount ?: 0,
                     onBack = { activeHomeAction = null },
-                    onClaim = viewModel::claimTargetOrBonus
+                    onClaim = viewModel::claimTargetOrBonus,
+                    onClaimStreak = viewModel::claimDailyStreak
                 )
             }
 
@@ -1393,6 +1464,70 @@ private fun UserPanelRoot(
                     onOpenUrl = onOpenWebPortal,
                     onRefresh = viewModel::loadFeedPosts,
                     onBack = { activeHomeAction = null }
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.POST_GIGS -> {
+                LaunchedEffect(Unit) { viewModel.loadFreelanceHub(); viewModel.loadMyKyc() }
+                PostGigsScreen(
+                    kycVerified = state.myKycStatus.equals("VERIFIED", ignoreCase = true) || state.currentUser?.kycStatus.equals("VERIFIED", ignoreCase = true),
+                    myGigs = state.myFreelanceGigs,
+                    myOrders = state.myFreelanceOrders,
+                    myUid = state.currentUser?.uid.orEmpty(),
+                    isBusy = state.isLoading,
+                    onBack = { activeHomeAction = null },
+                    onOpenKyc = {
+                        activeHomeAction = null
+                        settingsSubPage = SettingsSubPage.MAIN
+                        selectedTab = "setting"
+                    },
+                    onUploadThumb = { uri, cb -> viewModel.uploadWinterlandsMedia(uri, "gigs", false, cb) },
+                    onCreateGig = viewModel::createFreelanceGig,
+                    onDeleteGig = viewModel::deleteFreelanceGig,
+                    onDeliverOrder = viewModel::deliverFreelanceOrder,
+                    onReceiveOrder = viewModel::receiveFreelanceOrder
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.FREELANCE_COURSE -> {
+                LaunchedEffect(Unit) { viewModel.loadCoursesHub(); viewModel.loadMyKyc() }
+                CoursesHubScreen(
+                    activePlan = state.currentUser?.activePlan ?: PlanTier.NONE,
+                    kycVerified = state.myKycStatus.equals("VERIFIED", ignoreCase = true) || state.currentUser?.kycStatus.equals("VERIFIED", ignoreCase = true),
+                    allCourses = state.courses,
+                    myCourses = state.myCourses,
+                    isBusy = state.isLoading,
+                    onBack = { activeHomeAction = null },
+                    onOpenKyc = {
+                        activeHomeAction = null
+                        settingsSubPage = SettingsSubPage.MAIN
+                        selectedTab = "setting"
+                    },
+                    onSearch = { viewModel.loadCoursesHub(it) },
+                    onUploadMedia = { uri, folder, isVid, cb -> viewModel.uploadWinterlandsMedia(uri, folder, isVid, cb) },
+                    onCreateCourse = viewModel::createCourse,
+                    onBuyCourse = viewModel::purchaseCourse,
+                    onDeleteCourse = viewModel::deleteCourse
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.VIEW_MARKETPLACE -> {
+                LaunchedEffect(Unit) { viewModel.loadFreelanceHub() }
+                FreelanceMarketplaceScreen(
+                    gigs = state.freelanceGigs,
+                    myOrders = state.myFreelanceOrders,
+                    myUid = state.currentUser?.uid.orEmpty(),
+                    isBusy = state.isLoading,
+                    onBack = { activeHomeAction = null },
+                    onSearch = { viewModel.loadFreelanceHub(it) },
+                    onOrderGig = viewModel::orderFreelanceGig,
+                    onMessageSeller = { sellerUid, _ ->
+                        viewModel.lookupPeerForDiscover(sellerUid)
+                        activeHomeAction = null
+                        selectedTab = "discover"
+                    },
+                    onDeliverOrder = viewModel::deliverFreelanceOrder,
+                    onReceiveOrder = viewModel::receiveFreelanceOrder
                 )
             }
 
@@ -1487,7 +1622,21 @@ private fun UserPanelRoot(
                     isLoading = state.isLoading,
                     onBack = { activeHomeAction = null },
                     onSelectAnswer = viewModel::submitQuizAnswer,
-                    onTimeout = viewModel::handleQuizTimeout
+                    onTimeout = viewModel::handleQuizTimeout,
+                    todayQuiz = state.todayQuiz,
+                    ratesConfig = state.ratesConfig,
+                    onRefresh = viewModel::loadTodayQuiz
+                )
+            }
+
+            activeHomeAction == HomeQuickAction.ROASTING_CAMPAIGN -> {
+                RoastingCampaignScreen(
+                    profile = state.currentUser,
+                    roastingCurrent = state.roastingCurrent,
+                    isLoading = state.isLoading,
+                    onRefresh = viewModel::loadRoastingCampaign,
+                    onSubmitComment = viewModel::submitRoastingComment,
+                    onBack = { activeHomeAction = null }
                 )
             }
 
@@ -1535,7 +1684,19 @@ private fun UserPanelRoot(
                         onEnableBiometric = viewModel::enableBiometricForCurrentUser,
                         onDisableBiometric = viewModel::disableBiometricForCurrentUser,
                         onRequestBiometricPin = viewModel::decryptCurrentUserBiometricPin,
-                        onShowError = { viewModel.showMessage(it) }
+                        onShowError = { viewModel.showMessage(it) },
+                        myKycStatus = state.myKycStatus,
+                        myKycRequest = state.myKycRequest,
+                        kycFeeBdt = state.ratesConfig.kycFeeBdt,
+                        uniqueUidCheck = state.uniqueUidCheck,
+                        onLoadMyKyc = viewModel::loadMyKyc,
+                        onUploadKycPhoto = { uri, folder, cb -> viewModel.uploadWinterlandsMedia(uri, folder, false, cb) },
+                        onSubmitKyc = viewModel::submitKyc,
+                        onVerifyKycOtp = viewModel::verifyKycOtp,
+                        onCheckUniqueUid = viewModel::checkUniqueUid,
+                        onPurchaseUniqueUid = viewModel::purchaseUniqueUid,
+                        onOpenInstantPay = { openDeposit() },
+                        instantAiSupportUrl = state.ratesConfig.instantAiSupportUrl
                     )
 
                     "job" -> UserJobScreen(
@@ -1691,6 +1852,7 @@ private fun UserPanelRoot(
                 tabs = navTabs,
                 selectedRoute = selectedTab,
                 onSelect = {
+                    lastInteractionTick = System.currentTimeMillis()
                     showDepositScreen = false
                     showSendMoneyScreen = false
                     jobServiceSubPage = JobServiceSubPage.NONE
@@ -1698,6 +1860,7 @@ private fun UserPanelRoot(
                     settingsSubPage = SettingsSubPage.MAIN
                     selectedTab = it
                 },
+                lastInteractionTick = lastInteractionTick,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }

@@ -192,6 +192,9 @@ data class PromoValidationResponse(
     val valid: Boolean = false,
     val code: String = "",
     val discountBdt: Double = 0.0,
+    val promoType: String = "PERMANENT",
+    val maxUses: Int = 0,
+    val usedCount: Int = 0,
     val message: String? = null
 )
 
@@ -301,6 +304,7 @@ data class SmmOrderSubmitRequest(
 data class QuizRewardClaimRequest(
     val dateKey: String,
     val correctCount: Int,
+    val totalQuestions: Int = 12,
     val rewardBdt: Double,
     val timedOutOrWrong: Boolean = false
 )
@@ -420,6 +424,7 @@ data class HomeFeedResponse(
     val lastQuizAttemptAtMs: Long = 0L,
     val unreadNotificationCount: Int = 0,
     val withdrawBanks: WithdrawBankSettings = WithdrawBankSettings(),
+    val localPaymentBanks: List<LocalPaymentBank> = emptyList(),
     val appUpdatePopup: AppUpdatePopupConfig = AppUpdatePopupConfig()
 )
 
@@ -492,7 +497,15 @@ data class AdminDashboardResponse(
     val feedPosts: List<FeedPost> = emptyList(),
     val audioTracks: List<AudioTrackItem> = emptyList(),
     val withdrawBanks: WithdrawBankSettings = WithdrawBankSettings(),
-    val appUpdatePopup: AppUpdatePopupConfig = AppUpdatePopupConfig()
+    val appUpdatePopup: AppUpdatePopupConfig = AppUpdatePopupConfig(),
+    val kycRequests: List<KycRequestItem> = emptyList(),
+    val localPaymentBanks: List<LocalPaymentBank> = emptyList(),
+    val smsPaymentLogs: List<SmsPaymentLog> = emptyList(),
+    val driveOperators: List<DriveOperator> = emptyList(),
+    val topUpGames: List<TopUpGame> = emptyList(),
+    val teams: List<TeamInfo> = emptyList(),
+    val roastingConfig: RoastingCampaignConfig = RoastingCampaignConfig(),
+    val roastingSubmissions: List<RoastingSubmission> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -653,7 +666,9 @@ data class AdminUpsertSmmPlatformRequest(
     val tutorialVideoUrl: String? = null,
     val credentialFields: List<String> = listOf("Credential", "Password"),
     val totalSlots: Int = 0,
-    val emails: List<String> = emptyList()
+    val emails: List<String> = emptyList(),
+    val logoUrl: String? = null,
+    val dailyLimitPerUser: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
@@ -675,6 +690,8 @@ data class AdminUpsertPromoRequest(
     val id: String? = null,
     val code: String,
     val discountBdt: Double,
+    val promoType: String = "PERMANENT",
+    val maxUses: Int = 0,
     val active: Boolean = true
 )
 
@@ -827,4 +844,140 @@ data class AdminUpsertAudioTrackRequest(
     val category: String = "BOTH",
     val audioUrl: String
 )
+
+@JsonClass(generateAdapter = true)
+data class KycSubmitRequest(
+    val docType: String,
+    val frontPhotoUrl: String,
+    val backPhotoUrl: String,
+    val selfiePhotoUrl: String,
+    val otpPhone: String
+)
+
+@JsonClass(generateAdapter = true)
+data class KycVerifyOtpRequest(
+    val otpCode: String
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminReviewKycRequest(
+    val requestId: String,
+    val action: String, // SET_OTP or REJECT
+    val otpCode: String? = null,
+    val reason: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class PurchaseUniqueUidRequest(
+    val newUid: String
+)
+
+@JsonClass(generateAdapter = true)
+data class VerifyLocalPaymentRequest(
+    val trxId: String,
+    val amountBdt: Double,
+    val purpose: String = "DEPOSIT"
+)
+
+@JsonClass(generateAdapter = true)
+data class UpsertLocalBankRequest(
+    val id: String? = null,
+    val name: String,
+    val providerKey: String,
+    val accountNumber: String,
+    val instructions: String,
+    val logoUrl: String? = null,
+    val cardColorHex: String = "#E2136E",
+    val buttonColorHex: String = "#E2136E",
+    val active: Boolean = true,
+    val sortOrder: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateFreelanceGigRequest(
+    val title: String,
+    val description: String,
+    val category: String = "General",
+    val priceBdt: Double,
+    val deliveryDays: Int = 3,
+    val thumbnailUrl: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateFreelanceOrderRequest(
+    val gigId: String,
+    val requirementsNote: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class DeliverFreelanceOrderRequest(
+    val orderId: String,
+    val deliveryNote: String
+)
+
+@JsonClass(generateAdapter = true)
+data class ReceiveFreelanceOrderRequest(
+    val orderId: String
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateCourseRequest(
+    val title: String,
+    val description: String,
+    val videoUrl: String,
+    val thumbnailUrl: String? = null,
+    val priceBdt: Double
+)
+
+@JsonClass(generateAdapter = true)
+data class PurchaseCourseRequest(
+    val courseId: String
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminUpsertDailyQuizRequest(
+    val dateKey: String,
+    val rewardBdt: Double = 4.0,
+    val basicRewardBdt: Double = 2.0,
+    val standardRewardBdt: Double = 4.0,
+    val premiumRewardBdt: Double = 6.0,
+    val questions: List<DailyQuizQuestion>
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminUpsertDriveOperatorRequest(
+    val id: String? = null,
+    val name: String,
+    val active: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminUpsertTopUpGameRequest(
+    val id: String? = null,
+    val name: String,
+    val unitLabel: String = "Diamonds",
+    val active: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminSetCompanyProfitRequest(
+    val totalCompanyProfitBdt: Double
+)
+
+@JsonClass(generateAdapter = true)
+data class RoastingSubmitRequest(
+    val commentText: String
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminRoastingConfigRequest(
+    val campaignId: String = "rc_default",
+    val title: String,
+    val promptText: String,
+    val imageUrl: String = "",
+    val active: Boolean = true,
+    val rewardBdt: Double = 1.0
+)
+
+
 

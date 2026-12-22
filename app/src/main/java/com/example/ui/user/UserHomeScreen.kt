@@ -49,6 +49,9 @@ enum class HomeQuickAction {
     TARGET_BONUS,
     REFERRAL,
     COURSE,
+    POST_GIGS,
+    FREELANCE_COURSE,
+    VIEW_MARKETPLACE,
     POST_JOB,
     NOTICE,
     LEADERBOARD,
@@ -56,7 +59,8 @@ enum class HomeQuickAction {
     TYPING_JOB,
     ADS_VIEW,
     SMM,
-    QUIZ_JOB
+    QUIZ_JOB,
+    ROASTING_CAMPAIGN
 }
 
 @Composable
@@ -76,21 +80,26 @@ fun UserHomeScreen(
 
     val actions = remember(strings) {
         listOf(
-            // Row 1
+            // Row 1 — Wallet & Rewards
             Triple(HomeQuickAction.WITHDRAW, strings.withdrawTitle, Icons.Outlined.AccountBalanceWallet),
             Triple(HomeQuickAction.TARGET_BONUS, strings.targetBonusTitle, Icons.Outlined.Adjust),
             Triple(HomeQuickAction.REFERRAL, strings.referralTitle, Icons.Outlined.GroupAdd),
             Triple(HomeQuickAction.COURSE, strings.courseTitle, Icons.Outlined.DynamicFeed),
-            // Row 2
+            // Row 2 — Freelancing Marketplace (Winterlands 2026)
+            Triple(HomeQuickAction.POST_GIGS, "Post Gigs", Icons.Outlined.WorkOutline),
+            Triple(HomeQuickAction.FREELANCE_COURSE, "Course", Icons.Outlined.School),
+            Triple(HomeQuickAction.VIEW_MARKETPLACE, "Marketplace", Icons.Outlined.Storefront),
+            Triple(HomeQuickAction.POST_JOB, strings.postJobTitle, Icons.Outlined.AddBox),
+            // Row 3 — Daily Tasks
             Triple(HomeQuickAction.TYPING_JOB, strings.typingJobTitle, Icons.Outlined.Edit),
             Triple(HomeQuickAction.ADS_VIEW, strings.adsViewTitle, Icons.Outlined.PlayCircle),
             Triple(HomeQuickAction.SMM, strings.smmTitle, Icons.Outlined.Share),
             Triple(HomeQuickAction.QUIZ_JOB, strings.quizJobTitle, Icons.Outlined.Quiz),
-            // Row 3
-            Triple(HomeQuickAction.POST_JOB, strings.postJobTitle, Icons.Outlined.AddBox),
+            // Row 4 — Community & Campaigns
             Triple(HomeQuickAction.NOTICE, strings.noticeTitle, Icons.Outlined.Campaign),
             Triple(HomeQuickAction.LEADERBOARD, strings.leaderboardTitle, Icons.Outlined.EmojiEvents),
-            Triple(HomeQuickAction.TEAM, strings.teamTitle, Icons.Outlined.Group)
+            Triple(HomeQuickAction.TEAM, strings.teamTitle, Icons.Outlined.Group),
+            Triple(HomeQuickAction.ROASTING_CAMPAIGN, strings.roastingCampaignTitle, Icons.Outlined.Whatshot)
         )
     }
 
@@ -281,19 +290,19 @@ fun UserHomeScreen(
             }
         }
 
-        // 12 Quick Action Boxes (3 rows x 4 columns — uniform 104.dp height per tile)
+        // Quick Action Boxes (4 columns per row — balanced 4x4 grid)
         item {
             Spacer(Modifier.height(14.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 actions.chunked(4).forEach { rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         rowItems.forEach { (action, label, icon) ->
                             QuickActionTile(
@@ -304,6 +313,9 @@ fun UserHomeScreen(
                                     .weight(1f)
                                     .testTag("quick_action_${action.name.lowercase()}")
                             )
+                        }
+                        repeat((4 - rowItems.size).coerceAtLeast(0)) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -387,10 +399,10 @@ private fun QuickActionTile(
 ) {
     val ext = LocalFleearnColors.current
     FleearnLuxuryCard(
-        cornerRadius = 20.dp,
-        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+        cornerRadius = 18.dp,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
         onClick = onClick,
-        modifier = modifier.height(104.dp)
+        modifier = modifier.height(92.dp)
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -399,7 +411,7 @@ private fun QuickActionTile(
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(ext.softAccentBg),
                 contentAlignment = Alignment.Center
@@ -408,15 +420,15 @@ private fun QuickActionTile(
                     imageVector = icon,
                     contentDescription = label,
                     tint = FleearnMagentaBright,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.5.sp,
-                lineHeight = 13.sp,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
@@ -442,7 +454,7 @@ fun HomeBannerCarousel(
             tonalElevation = 0.dp,
             modifier = modifier
                 .fillMaxWidth()
-                .height(138.dp)
+                .aspectRatio(16f / 7f)
         ) {
             Box(
                 modifier = Modifier
@@ -480,7 +492,7 @@ fun HomeBannerCarousel(
         tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .height(138.dp)
+            .aspectRatio(16f / 7f)
             .clip(RoundedCornerShape(22.dp))
             .clickable(enabled = !banner.targetUrl.isNullOrBlank()) { onBannerClick(banner) }
     ) {

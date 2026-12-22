@@ -26,11 +26,13 @@ data class UserAppPreferences(
     val currencyCode: String = "FSD",
     val authToken: String? = null,
     val activeUid: String? = null,
+    val savedRole: String? = null,
+    val adminSmsSyncEnabled: Boolean = false,
     val showLastSeen: Boolean = true,
     val showProfilePhoto: Boolean = true,
     val showTypingIndicator: Boolean = true,
     val showReadReceipts: Boolean = true,
-    val customIconStyle: String = "Classic",
+    val customIconStyle: String = "Winterlands",
     val customGraphicsMode: String = "Obsidian",
     val customFontStyle: String = "Roboto",
     val lastAdViewEpochMs: Long = 0L,
@@ -50,7 +52,8 @@ data class UserAppPreferences(
     val lastUpdatePopupShownMs: Long = 0L,
     val savedAccountsJson: String? = null,
     val biometricEncryptedPins: Map<String, String> = emptyMap(),
-    val biometricAccounts: List<BiometricAccountEntry> = emptyList()
+    val biometricAccounts: List<BiometricAccountEntry> = emptyList(),
+    val biometricLoginCounts: Map<String, Int> = emptyMap()
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -87,6 +90,9 @@ class AppPreferencesRepository(private val context: Context) {
         val SAVED_ACCOUNTS_JSON = stringPreferencesKey("saved_accounts_json")
         val BIOMETRIC_PINS_JSON = stringPreferencesKey("biometric_pins_json")
         val BIOMETRIC_ACCOUNTS_JSON = stringPreferencesKey("biometric_accounts_json")
+        val BIOMETRIC_COUNTS_JSON = stringPreferencesKey("biometric_counts_json")
+        val ADMIN_SMS_SYNC_ENABLED = booleanPreferencesKey("admin_sms_sync_enabled")
+        val SAVED_ROLE = stringPreferencesKey("saved_role")
     }
 
     val preferencesFlow: Flow<UserAppPreferences> = context.fleearnDataStore.data.map { prefs ->
@@ -97,11 +103,13 @@ class AppPreferencesRepository(private val context: Context) {
             currencyCode = prefs[Keys.CURRENCY_CODE] ?: "FSD",
             authToken = prefs[Keys.AUTH_TOKEN],
             activeUid = prefs[Keys.ACTIVE_UID],
+            savedRole = prefs[Keys.SAVED_ROLE],
+            adminSmsSyncEnabled = prefs[Keys.ADMIN_SMS_SYNC_ENABLED] ?: false,
             showLastSeen = prefs[Keys.SHOW_LAST_SEEN] ?: true,
             showProfilePhoto = prefs[Keys.SHOW_PROFILE_PHOTO] ?: true,
             showTypingIndicator = prefs[Keys.SHOW_TYPING] ?: true,
             showReadReceipts = prefs[Keys.SHOW_READ_RECEIPTS] ?: true,
-            customIconStyle = prefs[Keys.CUSTOM_ICON] ?: "Classic",
+            customIconStyle = prefs[Keys.CUSTOM_ICON] ?: "Winterlands",
             customGraphicsMode = prefs[Keys.CUSTOM_GRAPHICS] ?: "Obsidian",
             customFontStyle = prefs[Keys.CUSTOM_FONT] ?: "Roboto",
             lastAdViewEpochMs = prefs[Keys.LAST_AD_VIEW_MS] ?: 0L,
@@ -121,7 +129,8 @@ class AppPreferencesRepository(private val context: Context) {
             lastUpdatePopupShownMs = prefs[Keys.LAST_UPDATE_POPUP_MS] ?: 0L,
             savedAccountsJson = prefs[Keys.SAVED_ACCOUNTS_JSON],
             biometricEncryptedPins = parseStringMap(prefs[Keys.BIOMETRIC_PINS_JSON]),
-            biometricAccounts = parseBiometricAccounts(prefs[Keys.BIOMETRIC_ACCOUNTS_JSON])
+            biometricAccounts = parseBiometricAccounts(prefs[Keys.BIOMETRIC_ACCOUNTS_JSON]),
+            biometricLoginCounts = parseIntMap(prefs[Keys.BIOMETRIC_COUNTS_JSON])
         )
     }
 
@@ -174,10 +183,58 @@ class AppPreferencesRepository(private val context: Context) {
         context.fleearnDataStore.edit { it[Keys.CURRENCY_CODE] = code }
     }
 
-    suspend fun saveSession(token: String, uid: String) {
+    private fun parseIntMap(raw: String?): Map<String, Int> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = org.json.JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, obj.optInt(k, 0))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun saveSession(token: String, uid: String, role: String? = null) {
         context.fleearnDataStore.edit {
             it[Keys.AUTH_TOKEN] = token
             it[Keys.ACTIVE_UID] = uid
+            if (!role.isNullOrBlank()) it[Keys.SAVED_ROLE] = role
+        }
+    }
+
+    suspend fun setSavedRole(role: String?) {
+        context.fleearnDataStore.edit {
+            if (role.isNullOrBlank()) it.remove(Keys.SAVED_ROLE) else it[Keys.SAVED_ROLE] = role
+        }
+    }
+
+    suspend fun setAdminSmsSyncEnabled(enabled: Boolean) {
+        context.fleearnDataStore.edit { it[Keys.ADMIN_SMS_SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun incrementBiometricLoginCount(uid: String): Int {
+        var next = 1
+        context.fleearnDataStore.edit { prefs ->
+            val current = parseIntMap(prefs[Keys.BIOMETRIC_COUNTS_JSON]).toMutableMap()
+            next = (current[uid] ?: 0) + 1
+            current[uid] = next
+            val obj = org.json.JSONObject()
+            current.forEach { (k, v) -> obj.put(k, v) }
+            prefs[Keys.BIOMETRIC_COUNTS_JSON] = obj.toString()
+        }
+        return next
+    }
+
+    suspend fun resetBiometricLoginCount(uid: String) {
+        context.fleearnDataStore.edit { prefs ->
+            val current = parseIntMap(prefs[Keys.BIOMETRIC_COUNTS_JSON]).toMutableMap()
+            current[uid] = 0
+            val obj = org.json.JSONObject()
+            current.forEach { (k, v) -> obj.put(k, v) }
+            prefs[Keys.BIOMETRIC_COUNTS_JSON] = obj.toString()
         }
     }
 
@@ -185,7 +242,12 @@ class AppPreferencesRepository(private val context: Context) {
         context.fleearnDataStore.edit {
             it.remove(Keys.AUTH_TOKEN)
             it.remove(Keys.ACTIVE_UID)
+            it.remove(Keys.SAVED_ROLE)
             it.remove(Keys.CACHED_PROFILE_JSON)
+            // Revert Premium-only visual perks on logout so non-premium/logged-out state never retains them
+            it[Keys.CUSTOM_ICON] = "Winterlands"
+            it[Keys.CUSTOM_FONT] = "Roboto"
+            it[Keys.CUSTOM_GRAPHICS] = "Obsidian"
         }
     }
 

@@ -1,5 +1,6 @@
 package com.example.ui.user
 
+import com.example.core.localization.LocalFleearnStrings
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -254,7 +255,7 @@ fun MicroJobDetailScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Problems & Guidelines (কি কি প্রবলেম)",
+                        text = "Problems & Guidelines",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -284,7 +285,7 @@ fun MicroJobDetailScreen(
                 FleearnTrackedLabel("SUBMIT YOUR WORK PROOF")
                 if (!canPerformWork) {
                     Text(
-                        text = "কাজ জমা দিতে সক্রিয় মেম্বারশিপ প্ল্যান (Basic / Standard / Premium) প্রয়োজন।",
+                        text = LocalFleearnStrings.current.roastingPlanRequired.replace("Roasting Campaign", "Micro Jobs"),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -684,7 +685,7 @@ fun ResellProductDetailScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Problems & Guidelines (কি কি প্রবলেম)",
+                        text = "Problems & Guidelines",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )

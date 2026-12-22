@@ -98,7 +98,7 @@ class MainActivity : FragmentActivity() {
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "অ্যাপটিতে অননুমোদিত মডিফিকেশন, ডিবাগার বা হুকিং টুল শনাক্ত হয়েছে। নিরাপত্তার স্বার্থে অ্যাপটি চালু রাখা যাবে না।",
+                                        text = "Unauthorized modification, debugger, or hooking tool detected. For your account security, this app cannot continue.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         textAlign = TextAlign.Center,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

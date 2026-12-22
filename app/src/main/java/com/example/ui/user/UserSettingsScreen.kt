@@ -56,9 +56,11 @@ import com.example.data.local.UserAppPreferences
 import com.example.data.remote.PromoValidationResponse
 import com.example.domain.logic.FleearnDomainEngine
 import com.example.domain.model.AudioTrackItem
+import com.example.domain.model.KycRequestItem
 import com.example.domain.model.PlanTier
 import com.example.domain.model.SavedAccountEntry
 import com.example.domain.model.TransactionRecord
+import com.example.domain.model.UniqueUidCheckResult
 import com.example.domain.model.UserProfile
 import com.example.ui.admin.TotpQrCodeCanvas
 import com.example.ui.components.DashedEmptyStateCard
@@ -84,7 +86,9 @@ enum class SettingsSubPage {
     PROFILE_EDIT,
     PLANS,
     TRANSACTIONS,
-    ACCESSIBILITY
+    ACCESSIBILITY,
+    KYC,
+    UNIQUE_UID
 }
 
 @Composable
@@ -127,7 +131,19 @@ fun UserSettingsScreen(
     onEnableBiometric: (pin: String) -> Unit = {},
     onDisableBiometric: () -> Unit = {},
     onRequestBiometricPin: () -> String? = { null },
-    onShowError: (String) -> Unit = {}
+    onShowError: (String) -> Unit = {},
+    myKycStatus: String = "NONE",
+    myKycRequest: KycRequestItem? = null,
+    kycFeeBdt: Double = 10.0,
+    uniqueUidCheck: UniqueUidCheckResult? = null,
+    onLoadMyKyc: () -> Unit = {},
+    onUploadKycPhoto: (Uri, String, (String) -> Unit) -> Unit = { _, _, _ -> },
+    onSubmitKyc: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onVerifyKycOtp: (String) -> Unit = {},
+    onCheckUniqueUid: (String) -> Unit = {},
+    onPurchaseUniqueUid: (String) -> Unit = {},
+    onOpenInstantPay: (Double) -> Unit = {},
+    instantAiSupportUrl: String = ""
 ) {
     val context = LocalContext.current
     val strings = LocalFleearnStrings.current
@@ -143,6 +159,7 @@ fun UserSettingsScreen(
     var showTotpDialog by remember { mutableStateOf(false) }
     var showEnableBiometricDialog by remember { mutableStateOf(false) }
     var showSupportOrReport by remember { mutableStateOf<String?>(null) }
+    var showSupportChooser by remember { mutableStateOf(false) }
     var showFeedbackDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showSwitchAccountDialog by remember { mutableStateOf(false) }
@@ -211,6 +228,36 @@ fun UserSettingsScreen(
             )
             return
         }
+        SettingsSubPage.KYC -> {
+            BackHandler { subPage = SettingsSubPage.MAIN }
+            LaunchedEffect(Unit) { onLoadMyKyc() }
+            KycVerificationScreen(
+                kycStatus = myKycStatus.ifBlank { profile?.kycStatus ?: "NONE" },
+                latestRequest = myKycRequest,
+                kycFeeBdt = kycFeeBdt,
+                isUploading = isLoading,
+                onBack = { subPage = SettingsSubPage.MAIN },
+                onUploadPhoto = onUploadKycPhoto,
+                onSubmitKyc = onSubmitKyc,
+                onVerifyOtp = onVerifyKycOtp
+            )
+            return
+        }
+
+        SettingsSubPage.UNIQUE_UID -> {
+            BackHandler { subPage = SettingsSubPage.MAIN }
+            UniqueUidScreen(
+                currentUid = profile?.uid.orEmpty(),
+                checkResult = uniqueUidCheck,
+                isBusy = isLoading,
+                onBack = { subPage = SettingsSubPage.MAIN },
+                onCheckAvailability = onCheckUniqueUid,
+                onBuyWithWallet = onPurchaseUniqueUid,
+                onBuyWithInstantPay = onOpenInstantPay
+            )
+            return
+        }
+
         SettingsSubPage.MAIN -> Unit
     }
 
@@ -312,7 +359,7 @@ fun UserSettingsScreen(
         item {
             val handleToggleBiometric: () -> Unit = {
                 if (!isActivePremium) {
-                    onShowError("Biometric Login ও PIN Bypass শুধু সক্রিয় Premium প্ল্যান ইউজারদের জন্য।")
+                    onShowError(strings.biometricEnablePremiumOnly)
                     subPage = SettingsSubPage.PLANS
                     onUpgradeToPremiumClick()
                 } else if (isBiometricEnabled) {
@@ -371,9 +418,9 @@ fun UserSettingsScreen(
                         Spacer(Modifier.height(3.dp))
                         Text(
                             text = when {
-                                !isActivePremium -> "শুধু সক্রিয় Premium প্ল্যান ইউজারদের জন্য — লগইন, সেন্ড মানি ও উইথড্রতে ফিঙ্গারপ্রিন্ট"
-                                isBiometricEnabled -> "Fingerprint Login ও PIN Bypass চালু আছে · ট্যাপ করে বন্ধ করুন"
-                                else -> "লগইন ও লেনদেনে PIN এর বদলে ফিঙ্গারপ্রিন্ট ব্যবহার করতে চালু করুন"
+                                !isActivePremium -> strings.biometricEnablePremiumOnly
+                                isBiometricEnabled -> "Fingerprint Login & PIN Bypass enabled · Tap to disable"
+                                else -> "Enable Fingerprint to replace PIN for Login & transactions"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -418,7 +465,7 @@ fun UserSettingsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
             ) {
-                SettingsCenterTileBox(strings.supportTitle, Icons.Outlined.Support, { showSupportOrReport = "SUPPORT" }, Modifier.weight(1f))
+                SettingsCenterTileBox(strings.supportTitle, Icons.Outlined.Support, { showSupportChooser = true }, Modifier.weight(1f))
                 SettingsCenterTileBox(strings.reportTitle, Icons.Outlined.SmsFailed, { showSupportOrReport = "REPORT" }, Modifier.weight(1f))
                 SettingsCenterTileBox(strings.feedbackTitle, Icons.Outlined.StarOutline, { showFeedbackDialog = true }, Modifier.weight(1f))
             }
@@ -463,6 +510,23 @@ fun UserSettingsScreen(
         item {
             SettingsActionRow("Website", Icons.Outlined.Language) {
                 onOpenUrl("Fleearn Official Website", "https://www.fleearn.site")
+            }
+        }
+        item {
+            SettingsActionRow(
+                label = if ((myKycStatus.ifBlank { profile?.kycStatus }).equals("VERIFIED", ignoreCase = true)) {
+                    "KYC Verification (Verified)"
+                } else {
+                    "KYC Verification"
+                },
+                icon = Icons.Outlined.VerifiedUser
+            ) {
+                subPage = SettingsSubPage.KYC
+            }
+        }
+        item {
+            SettingsActionRow("Unique UID (Custom ID)", Icons.Outlined.Badge) {
+                subPage = SettingsSubPage.UNIQUE_UID
             }
         }
         item {
@@ -517,6 +581,15 @@ fun UserSettingsScreen(
                 showTotpDialog = false
                 onToggleTotp(null, null, false)
             }
+        )
+    }
+
+    if (showSupportChooser) {
+        SupportChooserDialog(
+            aiSupportUrl = instantAiSupportUrl,
+            onDismiss = { showSupportChooser = false },
+            onManualSupport = { showSupportOrReport = "SUPPORT" },
+            onOpenAiSupport = { url -> onOpenUrl("Instant AI Support", url) }
         )
     }
 
@@ -1263,12 +1336,19 @@ private fun TransactionHistorySubScreen(
     transactions: List<TransactionRecord>,
     onBack: () -> Unit
 ) {
+    val strings = LocalFleearnStrings.current
     val currency = LocalAppCurrency.current
     val ext = LocalFleearnColors.current
+    val sortedTransactions = remember(transactions) {
+        transactions.sortedWith(
+            compareByDescending<TransactionRecord> { it.createdAtMs }
+                .thenByDescending { it.createdAtIso }
+        )
+    }
     Column(modifier = Modifier.fillMaxSize()) {
         FleearnBackHeader(
-            title = "Transaction history",
-            subtitle = "Last 30 days",
+            title = strings.transactionHistoryTitle,
+            subtitle = "Chronological wallet ledger (${sortedTransactions.size})",
             onBack = onBack
         )
         LazyColumn(
@@ -1276,42 +1356,84 @@ private fun TransactionHistorySubScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 118.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (transactions.isEmpty()) {
+            if (sortedTransactions.isEmpty()) {
                 item {
                     DashedEmptyStateCard(
                         icon = Icons.Outlined.ReceiptLong,
                         title = "No transactions recorded yet",
-                        subtitle = "Your deposits, withdrawals, transfers, and rewards from the last 30 days appear here."
+                        subtitle = "Your deposits, withdrawals, transfers, and rewards appear here in real time."
                     )
                 }
             }
-            items(transactions) { tx ->
+            items(sortedTransactions, key = { it.id }) { tx ->
+                val normalizedStatus = tx.status.ifBlank { "COMPLETED" }.uppercase()
+                val statusColor = when (normalizedStatus) {
+                    "COMPLETED", "APPROVED", "SUCCESS" -> ext.profitGreen
+                    "PENDING", "PROCESSING" -> ext.warningAmber
+                    "REJECTED", "FAILED", "LOCKED", "CANCELLED" -> MaterialTheme.colorScheme.error
+                    else -> FleearnMagentaBright
+                }
                 FleearnLuxuryCard(
                     cornerRadius = 20.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("tx_item_${tx.id}")
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(tx.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "${tx.type} · ${tx.createdAtIso.take(16)}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = tx.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = "${tx.type.replace('_', ' ')} · ${tx.createdAtIso.replace('T', ' ').take(16)}",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (tx.feeBdt > 0.0 || !tx.refId.isNullOrBlank()) {
+                                Spacer(Modifier.height(3.dp))
+                                val extraMeta = buildList {
+                                    if (tx.feeBdt > 0.0) add("Fee: ${formatMoney(tx.feeBdt, currency)}")
+                                    if (!tx.refId.isNullOrBlank()) add("Ref: ${tx.refId}")
+                                }.joinToString(" · ")
+                                Text(
+                                    text = extraMeta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "${if (tx.isCredit) "+" else "-"}${formatMoney(tx.amountBdt, currency)}",
-                            color = if (tx.isCredit) ext.profitGreen else MaterialTheme.colorScheme.error,
-                            fontFamily = LocalFleearnFontFamily.current,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "${if (tx.isCredit) "+" else "-"}${formatMoney(tx.amountBdt, currency)}",
+                                color = if (tx.isCredit) ext.profitGreen else MaterialTheme.colorScheme.error,
+                                fontFamily = LocalFleearnFontFamily.current,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = statusColor.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = normalizedStatus,
+                                    color = statusColor,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.5.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2239,7 +2361,7 @@ private fun EnableBiometricDialog(
         BiometricAuthManager.authenticate(
             context = context,
             title = "Enable Biometric Login",
-            subtitle = "ফিঙ্গারপ্রিন্ট যাচাই করে বায়োমেট্রিক লগইন চালু করুন",
+            subtitle = "Scan your fingerprint to verify and enable biometric login",
             onSuccess = { onConfirm(pin) },
             onError = onShowError
         )
@@ -2277,7 +2399,7 @@ private fun EnableBiometricDialog(
         }
     ) {
         Text(
-            text = "Premium বায়োমেট্রিক লগইন এবং PIN বাইপাস চালু করতে আপনার বর্তমান ৬-ডিজিট PIN লিখে ফিঙ্গারপ্রিন্ট স্ক্যান করুন।",
+            text = "Enter your current 6-digit PIN and scan your fingerprint to enable Premium Biometric Login & PIN Bypass.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -2359,7 +2481,7 @@ private fun ChangePinDialog(
                     BiometricAuthManager.authenticate(
                         context = context,
                         title = "Verify Old PIN",
-                        subtitle = "পুরাতন PIN অটো-ফিল করতে ফিঙ্গারপ্রিন্ট দিন",
+                        subtitle = "Scan your fingerprint to auto-fill your old PIN",
                         onSuccess = {
                             val unlocked = onRequestBiometricPin()
                             if (unlocked != null) {
@@ -2641,7 +2763,7 @@ private fun DeleteAccountConfirmDialog(
                     BiometricAuthManager.authenticate(
                         context = context,
                         title = "Verify Account Deletion",
-                        subtitle = "অ্যাকাউন্ট ডিলিট কনফার্ম করতে ফিঙ্গারপ্রিন্ট দিন",
+                        subtitle = "Scan your fingerprint to confirm account deletion",
                         onSuccess = {
                             val unlocked = onRequestBiometricPin()
                             if (unlocked != null) {
@@ -2689,7 +2811,7 @@ private fun SwitchAccountDialog(
             ) {
                 if (savedAccounts.isEmpty()) {
                     Text(
-                        text = "এই ডিভাইসে কোনো সংরক্ষিত অ্যাকাউন্ট পাওয়া যায়নি। নতুন অ্যাকাউন্ট লগইন করুন।",
+                        text = "No saved accounts found on this device. Please sign in to add an account.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

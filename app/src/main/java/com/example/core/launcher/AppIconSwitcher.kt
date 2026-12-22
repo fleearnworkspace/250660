@@ -16,11 +16,32 @@ data class FleearnAppIconOption(
 object AppIconSwitcher {
     val options: List<FleearnAppIconOption> = listOf(
         FleearnAppIconOption(
-            key = "Classic",
-            label = "Default",
+            key = "Winterlands",
+            label = "Winterlands 2026",
             aliasClassName = "com.example.LauncherDefault",
             previewResId = R.drawable.ic_fleearn_brand_logo,
             premiumOnly = false
+        ),
+        FleearnAppIconOption(
+            key = "Classic",
+            label = "Classic",
+            aliasClassName = "com.example.LauncherClassic",
+            previewResId = R.drawable.ic_custom_logo_classic,
+            premiumOnly = true
+        ),
+        FleearnAppIconOption(
+            key = "Frost",
+            label = "Frost",
+            aliasClassName = "com.example.LauncherFrost",
+            previewResId = R.drawable.ic_custom_logo_frost,
+            premiumOnly = true
+        ),
+        FleearnAppIconOption(
+            key = "Amber",
+            label = "Amber",
+            aliasClassName = "com.example.LauncherAmber",
+            previewResId = R.drawable.ic_custom_logo_amber,
+            premiumOnly = true
         ),
         FleearnAppIconOption(
             key = "Aurora",

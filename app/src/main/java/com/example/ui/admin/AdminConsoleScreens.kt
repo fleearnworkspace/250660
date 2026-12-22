@@ -2,6 +2,7 @@ package com.example.ui.admin
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -22,8 +23,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -117,6 +120,29 @@ fun AdminConsoleScreen(
     isLoadingLocationHistory: Boolean = false,
     onLoadUserLocationHistory: (String) -> Unit = {},
     onClearUserLocationHistory: () -> Unit = {},
+    adminSmsSyncEnabled: Boolean = false,
+    onToggleAdminSmsSync: (Boolean) -> Unit = {},
+    onReviewKyc: (requestId: String, action: String, otpCode: String?, reason: String?) -> Unit = { _, _, _, _ -> },
+    onUpsertLocalBank: (UpsertLocalBankRequest) -> Unit = {},
+    onDeleteLocalBank: (String) -> Unit = {},
+    onSaveDailyQuiz: (AdminUpsertDailyQuizRequest) -> Unit = {},
+    onUpsertDriveOperator: (AdminUpsertDriveOperatorRequest) -> Unit = {},
+    onDeleteDriveOperator: (String) -> Unit = {},
+    onUpsertTopUpGame: (AdminUpsertTopUpGameRequest) -> Unit = {},
+    onDeleteTopUpGame: (String) -> Unit = {},
+    onDeleteTeam: (String) -> Unit = {},
+    onSetCompanyProfit: (Double) -> Unit = {},
+    onSaveRoastingConfig: (
+        campaignId: String,
+        title: String,
+        promptText: String,
+        imageUri: Uri?,
+        existingImageUrl: String,
+        active: Boolean,
+        rewardBdt: Double
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onReviewRoasting: (id: String, status: String) -> Unit = { _, _ -> },
+    onCopyToast: (String) -> Unit = {},
     onLogout: () -> Unit
 ) {
     val role = actor.role
@@ -328,12 +354,27 @@ fun AdminConsoleScreen(
                             }
                         }
 
-                        item {
-                            val c = dashboard?.companyConfig ?: CompanyConfig()
-                            FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
-                                Text("Active Corporate Identity", fontWeight = FontWeight.Bold)
-                                Text("${c.companyName} • ${c.address}")
-                                Text("${c.email} • ${c.website}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!isMod && dashboard != null) {
+                            item {
+                                WinterlandsAdminControlsCard(
+                                    dashboard = dashboard,
+                                    adminSmsSyncEnabled = adminSmsSyncEnabled,
+                                    onToggleAdminSmsSync = onToggleAdminSmsSync,
+                                    onReviewKyc = onReviewKyc,
+                                    onUpsertLocalBank = onUpsertLocalBank,
+                                    onDeleteLocalBank = onDeleteLocalBank,
+                                    onSaveDailyQuiz = onSaveDailyQuiz,
+                                    onUpsertDriveOperator = onUpsertDriveOperator,
+                                    onDeleteDriveOperator = onDeleteDriveOperator,
+                                    onUpsertTopUpGame = onUpsertTopUpGame,
+                                    onDeleteTopUpGame = onDeleteTopUpGame,
+                                    onDeleteTeam = onDeleteTeam,
+                                    onSetCompanyProfit = onSetCompanyProfit,
+                                    onUpdateWithdrawBanks = onUpdateWithdrawBanks,
+                                    onSaveRoastingConfig = onSaveRoastingConfig,
+                                    onReviewRoasting = onReviewRoasting,
+                                    onCopyToast = onCopyToast
+                                )
                             }
                         }
                     }
@@ -453,19 +494,68 @@ fun AdminConsoleScreen(
                                     if (pendingTyping.isEmpty()) item { Text("No pending typing submissions.") }
                                     items(pendingTyping, key = { it.id }) { sub ->
                                         val words = FleearnDomainEngine.countWords(sub.articleText)
+                                        val planLabel = sub.planTier.ifBlank { "STANDARD" }
+                                        val rewardAmt = when {
+                                            sub.rewardBdt > 0.0 -> sub.rewardBdt
+                                            planLabel.equals("BASIC", ignoreCase = true) -> 1.00
+                                            planLabel.equals("PREMIUM", ignoreCase = true) -> 3.00
+                                            else -> 1.50
+                                        }
+                                        val rewardText = String.format(Locale.US, "৳%.2f", rewardAmt)
+                                        val isLong = sub.articleText.length > 220
+                                        var expanded by remember(sub.id) { mutableStateOf(false) }
+                                        val clipboard = LocalClipboardManager.current
+                                        val ctx = LocalContext.current
+
                                         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
                                             Text("${sub.userName.ifBlank { "Member" }} (UID: ${sub.uid})", fontWeight = FontWeight.Bold)
-                                            Text("Words: $words • Reward: 0.50 BDT (50 Poisha)", style = MaterialTheme.typography.bodySmall, color = FleearnMagentaBright)
-                                            Spacer(Modifier.height(4.dp))
                                             Text(
-                                                text = sub.articleText.take(260) + if (sub.articleText.length > 260) "..." else "",
+                                                "Words: $words • Plan: $planLabel • Reward: $rewardText",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = FleearnMagentaBright
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = if (expanded || !isLong) sub.articleText else sub.articleText.take(220) + "...",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Spacer(Modifier.height(6.dp))
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                if (isLong) {
+                                                    TextButton(
+                                                        onClick = { expanded = !expanded },
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("admin_typing_expand_${sub.id}")
+                                                    ) {
+                                                        Text(if (expanded) "Show less" else "Show more", fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        clipboard.setText(AnnotatedString(sub.articleText))
+                                                        Toast.makeText(ctx, "Full typing text copied!", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("admin_typing_copy_${sub.id}")
+                                                ) {
+                                                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy text", modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Copy Text")
+                                                }
+                                            }
+                                            Spacer(Modifier.height(6.dp))
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                FleearnPrimaryButton("Approve (+50 Poisha)", onClick = { onReviewTypingSubmission(sub.id, "APPROVED") })
-                                                OutlinedButton(onClick = { onReviewTypingSubmission(sub.id, "REJECTED") }) { Text("Reject") }
+                                                FleearnPrimaryButton("Approve ($rewardText)", onClick = { onReviewTypingSubmission(sub.id, "APPROVED") })
+                                                OutlinedButton(
+                                                    onClick = { onReviewTypingSubmission(sub.id, "REJECTED") },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) { Text("Reject") }
                                             }
                                         }
                                     }

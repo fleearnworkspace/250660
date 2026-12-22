@@ -23,7 +23,11 @@ enum class AppGraphicsTheme(
     val previewAccent: Color,
     val previewBg: Color
 ) {
-    OBSIDIAN("Obsidian", "Obsidian (Default)", FleearnMagenta, ObsidianBg),
+    WINTER_ICE("Winter Ice", "Winter Ice", Color(0xFFBF0C56), Color(0xFFFFFFFF)),
+    NORDIC_SLATE("Nordic Slate", "Nordic Slate", Color(0xFF0F766E), Color(0xFFF4F7F8)),
+    CORAL_EMBER("Coral Ember", "Coral Ember", Color(0xFFEA580C), Color(0xFFFFF8F5)),
+    ROYAL_INDIGO("Royal Indigo", "Royal Indigo", Color(0xFF4F46E5), Color(0xFFF5F6FF)),
+    OBSIDIAN("Obsidian", "Obsidian Pink (Default)", FleearnMagenta, ObsidianBg),
     CRIMSON_GOLD("Crimson Gold", "Crimson Gold", Color(0xFFE11D48), Color(0xFF16090C)),
     ROYAL_SILK("Royal Silk", "Royal Silk", Color(0xFF8B5CF6), Color(0xFF0E0B1A)),
     EMERALD_VELVET("Emerald Velvet", "Emerald Velvet", Color(0xFF10B981), Color(0xFF071410)),
@@ -135,6 +139,139 @@ private val FleearnLightColorScheme = lightColorScheme(
 
 private fun buildThemeColors(darkTheme: Boolean, graphics: AppGraphicsTheme): Pair<ColorScheme, FleearnExtendedColors> {
     return when (graphics) {
+        AppGraphicsTheme.WINTER_ICE -> if (darkTheme) {
+            FleearnDarkColorScheme.copy(
+                primary = Color(0xFF38BDF8),
+                tertiary = Color(0xFF7DD3FC),
+                secondary = FleearnMagentaBright
+            ) to DarkExtended.copy(
+                glassSurface = Color(0xF5111822),
+                glassBorder = Color(0xFF1E2D3D),
+                cardElevated = Color(0xFF162230),
+                softAccentBg = Color(0xFF102438),
+                heroGlow = Color(0xFF163A59),
+                verifyBadge = Color(0xFF38BDF8),
+                buttonFill = Color(0xFF0284C7)
+            )
+        } else {
+            FleearnLightColorScheme.copy(
+                primary = FleearnMagenta,
+                secondary = Color(0xFF0284C7),
+                background = Color(0xFFF8FAFC),
+                surface = Color(0xFFFFFFFF),
+                surfaceVariant = Color(0xFFF1F5F9),
+                outline = Color(0xFFE2E8F0)
+            ) to LightExtended.copy(
+                glassSurface = Color(0xFFFFFFFF),
+                glassBorder = Color(0xFFE2E8F0),
+                cardElevated = Color(0xFFEEF2F6),
+                softAccentBg = Color(0xFFF0F9FF),
+                heroGlow = Color(0xFFE0F2FE),
+                dashedBorder = Color(0xFFBAE6FD)
+            )
+        }
+        AppGraphicsTheme.NORDIC_SLATE -> {
+            val primary = Color(0xFF0F766E)
+            if (darkTheme) {
+                FleearnDarkColorScheme.copy(
+                    primary = Color(0xFF2DD4BF),
+                    onPrimary = Color(0xFF06201D),
+                    background = Color(0xFF0A1416),
+                    surface = Color(0xFF101C1F),
+                    surfaceVariant = Color(0xFF152529),
+                    outline = Color(0xFF24393E)
+                ) to DarkExtended.copy(
+                    glassSurface = Color(0xF5101C1F),
+                    glassBorder = Color(0xFF24393E),
+                    softAccentBg = Color(0xFF112A28),
+                    buttonFill = Color(0xFF0D9488)
+                )
+            } else {
+                FleearnLightColorScheme.copy(
+                    primary = primary,
+                    secondary = Color(0xFF334155),
+                    background = Color(0xFFF4F7F8),
+                    surface = Color(0xFFFFFFFF),
+                    surfaceVariant = Color(0xFFEAF0F2),
+                    outline = Color(0xFFD1DCE0)
+                ) to LightExtended.copy(
+                    glassSurface = Color(0xFFFFFFFF),
+                    glassBorder = Color(0xFFD1DCE0),
+                    softAccentBg = Color(0xFFCCFBF1),
+                    heroGlow = Color(0xFF99F6E4),
+                    verifyBadge = primary,
+                    buttonFill = primary
+                )
+            }
+        }
+        AppGraphicsTheme.CORAL_EMBER -> {
+            val primary = Color(0xFFEA580C)
+            if (darkTheme) {
+                FleearnDarkColorScheme.copy(
+                    primary = Color(0xFFFB923C),
+                    onPrimary = Color(0xFF1C0E05),
+                    background = Color(0xFF150C08),
+                    surface = Color(0xFF1D110C),
+                    surfaceVariant = Color(0xFF261710),
+                    outline = Color(0xFF3D251A)
+                ) to DarkExtended.copy(
+                    glassSurface = Color(0xF51D110C),
+                    glassBorder = Color(0xFF3D251A),
+                    softAccentBg = Color(0xFF2E1910),
+                    buttonFill = primary
+                )
+            } else {
+                FleearnLightColorScheme.copy(
+                    primary = primary,
+                    secondary = Color(0xFFD97706),
+                    background = Color(0xFFFFFAF7),
+                    surface = Color(0xFFFFFFFF),
+                    surfaceVariant = Color(0xFFFFF1E8),
+                    outline = Color(0xFFF4D4C0)
+                ) to LightExtended.copy(
+                    glassSurface = Color(0xFFFFFFFF),
+                    glassBorder = Color(0xFFF4D4C0),
+                    softAccentBg = Color(0xFFFFEDD5),
+                    heroGlow = Color(0xFFFED7AA),
+                    verifyBadge = primary,
+                    buttonFill = primary
+                )
+            }
+        }
+        AppGraphicsTheme.ROYAL_INDIGO -> {
+            val primary = Color(0xFF4F46E5)
+            if (darkTheme) {
+                FleearnDarkColorScheme.copy(
+                    primary = Color(0xFF818CF8),
+                    onPrimary = Color(0xFF0C0A24),
+                    background = Color(0xFF0B0A1A),
+                    surface = Color(0xFF121026),
+                    surfaceVariant = Color(0xFF191636),
+                    outline = Color(0xFF2A2652)
+                ) to DarkExtended.copy(
+                    glassSurface = Color(0xF5121026),
+                    glassBorder = Color(0xFF2A2652),
+                    softAccentBg = Color(0xFF1D1A42),
+                    buttonFill = primary
+                )
+            } else {
+                FleearnLightColorScheme.copy(
+                    primary = primary,
+                    secondary = Color(0xFF6366F1),
+                    background = Color(0xFFF7F8FF),
+                    surface = Color(0xFFFFFFFF),
+                    surfaceVariant = Color(0xFFEEF0FF),
+                    outline = Color(0xFFD8DCFC)
+                ) to LightExtended.copy(
+                    glassSurface = Color(0xFFFFFFFF),
+                    glassBorder = Color(0xFFD8DCFC),
+                    softAccentBg = Color(0xFFE0E7FF),
+                    heroGlow = Color(0xFFC7D2FE),
+                    verifyBadge = primary,
+                    buttonFill = primary
+                )
+            }
+        }
         AppGraphicsTheme.OBSIDIAN -> if (darkTheme) FleearnDarkColorScheme to DarkExtended else FleearnLightColorScheme to LightExtended
         AppGraphicsTheme.CRIMSON_GOLD -> {
             val primary = Color(0xFFE11D48)

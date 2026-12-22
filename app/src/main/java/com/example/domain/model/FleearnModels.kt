@@ -72,15 +72,17 @@ enum class PlanTier(
         canCustomGraphics = false,
         canCustomAppIcon = false,
         quizCooldownHours = 24,
-        adViewRewardBdt = 0.10,
+        adViewRewardBdt = 0.15,
         canBackgroundMusic = false,
         canCallerTune = false,
         facilities = listOf(
             "1. Account Active (All Earning Work Unlocked)",
             "2. Minimum withdraw: 400 BDT · Maximum: 3,000 BDT",
             "3. Monthly withdraw limit: 4 times",
-            "4. Quiz Job cooldown: Every 24 hours",
-            "5. Ads View reward: 10 Poisha (0.10 BDT) per link"
+            "4. Daily Quiz: 12 questions · Win 2 BDT",
+            "5. Typing Job: 1/day · ৳1.00 per approved job",
+            "6. Ads View: 5 links · ৳0.15/link · 1m 30s stay · 1h reset",
+            "7. Explore & buy Courses unlocked"
         )
     ),
     STANDARD(
@@ -99,7 +101,7 @@ enum class PlanTier(
         canVideoCall = false,
         canCustomGraphics = false,
         canCustomAppIcon = false,
-        quizCooldownHours = 12,
+        quizCooldownHours = 24,
         adViewRewardBdt = 0.15,
         canBackgroundMusic = false,
         canCallerTune = false,
@@ -107,10 +109,11 @@ enum class PlanTier(
             "1. Account Unlock & Activate",
             "2. Minimum withdraw: 300 BDT · Maximum: 5,000 BDT",
             "3. Monthly withdraw limit: 8 times",
-            "4. Quiz Job cooldown: Every 12 hours",
-            "5. Ads View reward: 15 Poisha (0.15 BDT) per link",
-            "6. Profile Blue Verify Badge & Team Creation",
-            "7. Reselling Publisher Chat Unlocked"
+            "4. Daily Quiz: 12 questions · Win 4 BDT",
+            "5. Typing Job: 2/day · ৳1.50 per approved job",
+            "6. Ads View: 5 links · ৳0.15/link · 1m 30s stay · 1h reset",
+            "7. Post & Sell Courses (with KYC) + Blue Verify Badge",
+            "8. Reselling Publisher Chat & Team Creation Unlocked"
         )
     ),
     PREMIUM(
@@ -129,20 +132,21 @@ enum class PlanTier(
         canVideoCall = true,
         canCustomGraphics = true,
         canCustomAppIcon = true,
-        quizCooldownHours = 8,
-        adViewRewardBdt = 0.20,
+        quizCooldownHours = 24,
+        adViewRewardBdt = 0.15,
         canBackgroundMusic = true,
         canCallerTune = true,
         facilities = listOf(
             "1. Account Unlock & Activated",
             "2. Minimum withdraw: 200 BDT · Maximum: 10,000 BDT",
             "3. Monthly withdrawal limit: Unlimited",
-            "4. Quiz Job cooldown: Every 8 hours",
-            "5. Ads View reward: 20 Poisha (0.20 BDT) per link",
-            "6. Background Music & Caller Tune Unlocked",
-            "7. Unlimited Discover Groups, Voice Notes & Calls",
-            "8. Custom Graphics & App Icon",
-            "9. 24/7 Priority Support & Exclusive Perks"
+            "4. Daily Quiz: 12 questions · Win 6 BDT",
+            "5. Typing Job: 3/day · ৳3.00 per approved job",
+            "6. Ads View: 5 links · ৳0.15/link · 1m 30s stay · 1h reset",
+            "7. Background Music, Caller Tune & Custom Fonts",
+            "8. Search any User UID in Discover, DMs & Calls",
+            "9. Custom Graphics Themes & App Icons",
+            "10. Monthly Renew: 200 BDT · 24/7 Priority Support"
         )
     )
 }
@@ -241,7 +245,13 @@ data class UserProfile(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val locationAddress: String? = null,
-    val locationUpdatedAtIso: String? = null
+    val locationUpdatedAtIso: String? = null,
+    val lockedEscrowBdt: Double = 0.0,
+    val kycStatus: String = "NONE",
+    val firstLoginLocationDone: Boolean = false,
+    val lastStreakClaimDay: String? = null,
+    val streakCount: Int = 0,
+    val biometricLoginCount: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
@@ -258,9 +268,9 @@ data class UserLocationHistoryItem(
 
 @JsonClass(generateAdapter = true)
 data class CompanyConfig(
-    val companyName: String = "Fleearn Bangladesh Ltd.",
+    val companyName: String = "",
     val email: String = "hello.fleearn@yahoo.com",
-    val address: String = "Chittagong, Bangladesh",
+    val address: String = "",
     val website: String = "www.fleearn.site"
 )
 
@@ -270,14 +280,40 @@ data class PlatformRatesConfig(
     val jobPostFeeRate: Double = 0.10,
     val teamCreateFeeBdt: Double = 1500.0,
     val productPostFeeBdt: Double = 25.0,
-    val typingJobRewardBdt: Double = 0.50,
+    val typingJobRewardBdt: Double = 1.50,
+    val typingDailyLimit: Int = 2,
     val typingJobTitle: String = "",
-    val adViewRewardBdt: Double = 0.10,
-    val referralGen1Bdt: Double = 100.0,
+    val adViewRewardBdt: Double = 0.15,
+    val referralGen1Bdt: Double = 80.0,
     val referralGen2Bdt: Double = 30.0,
     val referralGen3Bdt: Double = 20.0,
+    val referralGen4Bdt: Double = 10.0,
+    val referralGen5Bdt: Double = 5.0,
+    val basicRefGen1: Double = 80.0,
+    val basicRefGen2: Double = 30.0,
+    val basicRefGen3: Double = 20.0,
+    val basicRefGen4: Double = 10.0,
+    val basicRefGen5: Double = 5.0,
+    val standardRefGen1: Double = 120.0,
+    val standardRefGen2: Double = 50.0,
+    val standardRefGen3: Double = 30.0,
+    val standardRefGen4: Double = 20.0,
+    val standardRefGen5: Double = 10.0,
+    val premiumRefGen1: Double = 200.0,
+    val premiumRefGen2: Double = 100.0,
+    val premiumRefGen3: Double = 50.0,
+    val premiumRefGen4: Double = 30.0,
+    val premiumRefGen5: Double = 15.0,
+    val quizRewardBasicBdt: Double = 2.0,
+    val quizRewardStandardBdt: Double = 4.0,
+    val quizRewardPremiumBdt: Double = 6.0,
+    val kycFeeBdt: Double = 10.0,
+    val customUidFeeBdt: Double = 150.0,
+    val localPaymentFlatFeeBdt: Double = 5.0,
+    val premiumRenewPriceBdt: Double = 200.0,
+    val instantAiSupportUrl: String = "",
     val courseEnabled: Boolean = true,
-    val p2pEnabled: Boolean = true,
+    val p2pEnabled: Boolean = false,
     val maintenanceMode: Boolean = false,
     val maintenanceTitle: String = "",
     val adViewLinks: List<String> = emptyList()
@@ -290,7 +326,9 @@ data class TypingSubmission(
     val userName: String = "",
     val articleText: String,
     val status: String = "PENDING",
-    val createdAtIso: String = ""
+    val createdAtIso: String = "",
+    val rewardBdt: Double = 0.0,
+    val planTier: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -320,7 +358,9 @@ data class TransactionRecord(
     val isCredit: Boolean,
     val feeBdt: Double = 0.0,
     val status: String = "COMPLETED",
-    val createdAtIso: String
+    val createdAtIso: String,
+    val createdAtMs: Long = 0L,
+    val refId: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -521,7 +561,9 @@ data class SmmPlatform(
     val creatorUid: String = "",
     val totalSlots: Int = 0,
     val remainingSlots: Int = 0,
-    val availableEmailCount: Int = 0
+    val availableEmailCount: Int = 0,
+    val logoUrl: String? = null,
+    val dailyLimitPerUser: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
@@ -567,19 +609,19 @@ data class VerifiedWelcomeInfo(
 @JsonClass(generateAdapter = true)
 data class TargetProgress(
     val dailyRefs: Int = 0,
-    val dailyTarget: Int = 5,
+    val dailyTarget: Int = 4,
     val dailyClaimed: Boolean = false,
     val weeklyRefs: Int = 0,
-    val weeklyTarget: Int = 20,
+    val weeklyTarget: Int = 15,
     val weeklyClaimed: Boolean = false,
     val monthlyRefs: Int = 0,
-    val monthlyTarget: Int = 50,
+    val monthlyTarget: Int = 30,
     val monthlyClaimed: Boolean = false,
     val yearlyRefs: Int = 0,
-    val yearlyTarget: Int = 500,
+    val yearlyTarget: Int = 150,
     val yearlyClaimed: Boolean = false,
     val streakDays: Int = 0,
-    val streakTarget: Int = 500,
+    val streakTarget: Int = 1000,
     val streakClaimed: Boolean = false
 )
 
@@ -631,14 +673,19 @@ data class RechargeOrTopUpRequest(
 
 @JsonClass(generateAdapter = true)
 data class CompanyProfitSummary(
-    val totalCompanyProfitBdt: Double = 0.0,
+    val totalCompanyProfitBdt: Double = 1500.0,
     val withdrawChargesBdt: Double = 0.0,
     val sendMoneyFeesBdt: Double = 0.0,
     val jobPostFeesBdt: Double = 0.0,
     val teamCreationFeesBdt: Double = 0.0,
     val productPostFeesBdt: Double = 0.0,
     val adRevenueBdt: Double = 0.0,
-    val expiredTargetProfitBdt: Double = 0.0
+    val expiredTargetProfitBdt: Double = 0.0,
+    val courseFeesBdt: Double = 0.0,
+    val kycFeesBdt: Double = 0.0,
+    val customUidFeesBdt: Double = 0.0,
+    val localPaymentFeesBdt: Double = 0.0,
+    val forfeitedStreakProfitBdt: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -668,6 +715,9 @@ data class PromoCodeItem(
     val id: String,
     val code: String,
     val discountBdt: Double,
+    val promoType: String = "PERMANENT",
+    val maxUses: Int = 0,
+    val usedCount: Int = 0,
     val active: Boolean = true,
     val createdAtIso: String = ""
 )
@@ -815,7 +865,12 @@ data class UserNotificationItem(
 data class WithdrawBankSettings(
     val bkashEnabled: Boolean = true,
     val nagadEnabled: Boolean = true,
+    val upayEnabled: Boolean = true,
     val redotpayEnabled: Boolean = true,
+    val binanceEnabled: Boolean = true,
+    val wiseEnabled: Boolean = true,
+    val payoneerEnabled: Boolean = true,
+    val visaCardEnabled: Boolean = true,
     val swiftEnabled: Boolean = true
 )
 
@@ -843,3 +898,211 @@ data class PublisherChatThreadSummary(
     val lastMessage: String = "",
     val lastAtIso: String = ""
 )
+
+@JsonClass(generateAdapter = true)
+data class KycRequestItem(
+    val id: String = "",
+    val uid: String = "",
+    val userName: String = "",
+    val docType: String = "",
+    val frontPhotoUrl: String = "",
+    val backPhotoUrl: String = "",
+    val selfiePhotoUrl: String = "",
+    val otpPhone: String = "",
+    val adminOtpCode: String? = null,
+    val status: String = "PENDING",
+    val rejectionReason: String? = null,
+    val feeBdt: Double = 10.0,
+    val createdAtIso: String = "",
+    val updatedAtIso: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class KycStatusResponse(
+    val kycStatus: String = "NONE",
+    val request: KycRequestItem? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class LocalPaymentBank(
+    val id: String = "",
+    val name: String = "",
+    val providerKey: String = "BKASH",
+    val accountNumber: String = "",
+    val instructions: String = "",
+    val logoUrl: String? = null,
+    val cardColorHex: String = "#E2136E",
+    val buttonColorHex: String = "#E2136E",
+    val active: Boolean = true,
+    val sortOrder: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class SmsPaymentLog(
+    val id: String = "",
+    val provider: String = "",
+    val sender: String = "",
+    val trxId: String = "",
+    val amountBdt: Double = 0.0,
+    val rawTimestampMs: Long = 0L,
+    val consumed: Boolean = false,
+    val matchedUid: String? = null,
+    val matchedRef: String? = null,
+    val createdAtIso: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class LocalPaymentVerifyResult(
+    val profile: UserProfile,
+    val creditedBdt: Double = 0.0,
+    val feeBdt: Double = 5.0,
+    val totalPaidBdt: Double = 0.0,
+    val trxId: String = "",
+    val provider: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class UniqueUidCheckResult(
+    val uid: String = "",
+    val available: Boolean = false,
+    val priceBdt: Double = 150.0,
+    val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class FreelanceGig(
+    val id: String = "",
+    val sellerUid: String = "",
+    val sellerName: String = "",
+    val title: String = "",
+    val description: String = "",
+    val category: String = "General",
+    val priceBdt: Double = 0.0,
+    val deliveryDays: Int = 3,
+    val thumbnailUrl: String? = null,
+    val status: String = "ACTIVE",
+    val createdAtIso: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class FreelanceOrder(
+    val id: String = "",
+    val gigId: String = "",
+    val gigTitle: String = "",
+    val buyerUid: String = "",
+    val buyerName: String = "",
+    val sellerUid: String = "",
+    val sellerName: String = "",
+    val requirementsNote: String = "",
+    val deliveryNote: String = "",
+    val escrowAmountBdt: Double = 0.0,
+    val status: String = "ACTIVE",
+    val createdAtIso: String = "",
+    val updatedAtIso: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class CourseItem(
+    val id: String = "",
+    val creatorUid: String = "",
+    val creatorName: String = "",
+    val title: String = "",
+    val description: String = "",
+    val videoUrl: String = "",
+    val thumbnailUrl: String? = null,
+    val creatorPriceBdt: Double = 0.0,
+    val buyerPriceBdt: Double = 0.0,
+    val isPurchased: Boolean = false,
+    val createdAtIso: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class DailyQuizQuestion(
+    val question: String = "",
+    val options: List<String> = emptyList(),
+    val correctIndex: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class DailyQuizResponse(
+    val dateKey: String = "",
+    val rewardBdt: Double = 4.0,
+    val basicRewardBdt: Double = 2.0,
+    val standardRewardBdt: Double = 4.0,
+    val premiumRewardBdt: Double = 6.0,
+    val alreadyAttemptedToday: Boolean = false,
+    val questions: List<DailyQuizQuestion> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class AdWindowStatus(
+    val activePlan: String = "NONE",
+    val rewardPerLinkBdt: Double = 0.15,
+    val linksPerCycle: Int = 5,
+    val completedCount: Int = 0,
+    val requiredStaySec: Int = 90,
+    val cooldownHours: Int = 1,
+    val cooldownUntilMs: Long = 0L,
+    val lastLinkStartMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class AdLinkStartResponse(
+    val startedAtMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class DriveOperator(
+    val id: String = "",
+    val name: String = "",
+    val active: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class TopUpGame(
+    val id: String = "",
+    val name: String = "",
+    val unitLabel: String = "Diamonds",
+    val active: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class StreakClaimResult(
+    val profile: UserProfile? = null,
+    val streakCount: Int = 0,
+    val rewardBdt: Double = 0.0,
+    val forfeitedDays: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class RoastingCampaignConfig(
+    val campaignId: String = "rc_default",
+    val title: String = "Daily Roasting Campaign",
+    val promptText: String = "Share your honest review or creative roast on today's featured photo!",
+    val imageUrl: String = "",
+    val active: Boolean = true,
+    val rewardBdt: Double = 1.0,
+    val updatedAtIso: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class RoastingSubmission(
+    val id: String = "",
+    val campaignId: String = "rc_default",
+    val uid: String = "",
+    val userName: String = "",
+    val commentText: String = "",
+    val rewardBdt: Double = 1.0,
+    val status: String = "PENDING",
+    val dateKey: String = "",
+    val createdAtIso: String = "",
+    val createdAtMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class RoastingCurrentResponse(
+    val config: RoastingCampaignConfig = RoastingCampaignConfig(),
+    val submittedToday: Boolean = false,
+    val mySubmissions: List<RoastingSubmission> = emptyList()
+)
+

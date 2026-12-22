@@ -51,6 +51,7 @@ import com.example.ui.theme.FleearnMagentaDark
 import com.example.ui.theme.LocalFleearnColors
 import com.example.ui.theme.LocalFleearnFontFamily
 import com.example.ui.user.CreateMicroJobDialog
+import com.example.ui.user.FreelanceMarketplaceScreen
 import com.example.ui.user.NoticeScreen
 import com.example.ui.user.WithdrawScreen
 
@@ -67,6 +68,12 @@ fun PublisherPanelRoot(
     onRequestBiometricPin: () -> String? = { null },
     onShowError: (String) -> Unit = {},
     publisherChats: List<PublisherChatThreadSummary> = emptyList(),
+    freelanceGigs: List<FreelanceGig> = emptyList(),
+    myFreelanceOrders: List<FreelanceOrder> = emptyList(),
+    onLoadFreelanceHub: (String?) -> Unit = {},
+    onOrderGig: (String, String) -> Unit = { _, _ -> },
+    onDeliverOrder: (String, String) -> Unit = { _, _ -> },
+    onReceiveOrder: (String) -> Unit = {},
     onRefreshChats: () -> Unit = {},
     onNotificationsClick: () -> Unit,
     onDepositClick: () -> Unit,
@@ -132,6 +139,7 @@ fun PublisherPanelRoot(
         listOf(
             NavTabSpec("create", strings.navCreate, Icons.Filled.AddCircleOutline),
             NavTabSpec("dashboard", strings.navDashboard, Icons.Filled.Dashboard, isBoldCenter = true),
+            NavTabSpec("gigs", "Gigs", Icons.Filled.WorkOutline),
             NavTabSpec("explore", strings.navExplore, Icons.Filled.Explore)
         )
     }
@@ -152,6 +160,8 @@ fun PublisherPanelRoot(
                 dashboard = dashboard,
                 unreadNotificationCount = unreadNotificationCount,
                 publisherChats = publisherChats,
+                freelanceOrdersCount = myFreelanceOrders.size,
+                onBrowseGigs = { selectedTab = "gigs" },
                 onRefreshChats = onRefreshChats,
                 onNotificationsClick = onNotificationsClick,
                 onDepositClick = onDepositClick,
@@ -164,6 +174,23 @@ fun PublisherPanelRoot(
                 onOpenUrl = onOpenUrl,
                 onLogout = onLogout
             )
+            "gigs" -> {
+                LaunchedEffect(Unit) { onLoadFreelanceHub(null) }
+                FreelanceMarketplaceScreen(
+                    gigs = freelanceGigs,
+                    myOrders = myFreelanceOrders,
+                    myUid = profile?.uid.orEmpty(),
+                    isBusy = isLoading,
+                    onBack = { selectedTab = "dashboard" },
+                    onSearch = { q -> onLoadFreelanceHub(q.ifBlank { null }) },
+                    onOrderGig = onOrderGig,
+                    onMessageSeller = { sellerUid, sellerName ->
+                        onOpenBuyerChat(profile?.uid.orEmpty(), sellerUid, sellerName)
+                    },
+                    onDeliverOrder = onDeliverOrder,
+                    onReceiveOrder = onReceiveOrder
+                )
+            }
             "explore" -> PublisherExploreTab(dashboard = dashboard)
         }
 
@@ -295,11 +322,42 @@ private fun PublisherCreateCard(title: String, subtitle: String, icon: ImageVect
 }
 
 @Composable
+private fun PublisherKpiPill(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Black.copy(alpha = 0.22f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                color = Color.White,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
+            Text(
+                text = label,
+                color = Color.White.copy(alpha = 0.78f),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun PublisherDashboardTab(
     profile: UserProfile?,
     dashboard: PublisherDashboardResponse?,
     unreadNotificationCount: Int,
     publisherChats: List<PublisherChatThreadSummary>,
+    freelanceOrdersCount: Int,
+    onBrowseGigs: () -> Unit,
     onRefreshChats: () -> Unit,
     onNotificationsClick: () -> Unit,
     onDepositClick: () -> Unit,
@@ -351,25 +409,100 @@ private fun PublisherDashboardTab(
         }
         item {
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .background(Brush.linearGradient(listOf(FleearnMagentaDark, FleearnMagenta)))
+                        .background(Brush.linearGradient(listOf(FleearnMagentaDark, FleearnMagenta, Color(0xFFFF4D94))))
                         .padding(18.dp)
                 ) {
-                    Column {
-                        Text("Publisher Balance", color = Color.White.copy(alpha = 0.8f))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("Publisher & Client Wallet", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    formatMoney(profile?.balanceBdt ?: 0.0, currency),
+                                    color = Color.White,
+                                    fontFamily = LocalFleearnFontFamily.current,
+                                    fontSize = 27.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50.dp),
+                                color = Color.Black.copy(alpha = 0.25f)
+                            ) {
+                                Text(
+                                    text = "CLIENT HUB",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        if (!profile?.organizationName.isNullOrBlank()) {
+                            Text(
+                                "Org: ${profile?.organizationName}",
+                                color = ext.goldAccent,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PublisherKpiPill("Jobs", "${dashboard?.myJobs?.size ?: 0}", Modifier.weight(1f))
+                            PublisherKpiPill("Ads", "${dashboard?.myAds?.size ?: 0}", Modifier.weight(1f))
+                            PublisherKpiPill("Resell", "${dashboard?.myOrders?.size ?: 0}", Modifier.weight(1f))
+                            PublisherKpiPill("Gigs", "$freelanceOrdersCount", Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            FleearnLuxuryCard(
+                onClick = onBrowseGigs,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("pub_hire_freelancer_card")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = FleearnMagenta.copy(alpha = 0.16f),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.WorkOutline, contentDescription = "Hire Freelancers", tint = FleearnMagentaBright)
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            formatMoney(profile?.balanceBdt ?: 0.0, currency),
-                            color = Color.White,
-                            fontFamily = LocalFleearnFontFamily.current,
-                            fontSize = 26.sp,
+                            "Browse Posted Gigs & Hire",
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
-                        Text("Org: ${profile?.organizationName ?: "Publisher"}", color = ext.goldAccent, style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            "Order with escrow protection, message sellers & track deliveries",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = FleearnMagentaBright)
                 }
             }
         }
@@ -956,7 +1089,7 @@ private fun CreateAdCampaignDialog(
                         onClick = { showAllPackages = true },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("আরো দেখুন (Show More · up to 36 Months)", color = FleearnMagentaBright, fontWeight = FontWeight.Bold)
+                        Text("Show More · up to 36 Months", color = FleearnMagentaBright, fontWeight = FontWeight.Bold)
                     }
                 }
             }

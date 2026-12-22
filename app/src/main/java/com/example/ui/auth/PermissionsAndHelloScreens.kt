@@ -376,7 +376,6 @@ fun HelloWelcomeScreen(
                 }
 
                 Spacer(Modifier.height(8.dp))
-                FleearnCompanyFooter()
             }
         }
     }
@@ -839,12 +838,12 @@ fun LoginScreen(
                 FleearnTrackedLabel(strings.uidLabel)
                 FleearnDarkInputField(
                     value = uid,
-                    onValueChange = { if (it.length <= 10) uid = it.filter(Char::isDigit) },
-                    placeholder = "10-digit UID",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    onValueChange = { uid = it.take(120) },
+                    placeholder = "10-digit UID, Email or Mobile",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     textStyle = MaterialTheme.typography.titleMedium.copy(
                         fontFamily = LocalFleearnFontFamily.current,
-                        fontSize = 17.sp
+                        fontSize = 16.sp
                     ),
                     modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
                     testTag = "login_uid_input"
@@ -906,16 +905,22 @@ fun LoginScreen(
 
                 Spacer(Modifier.height(10.dp))
                 val loginBusy = isLoading || isCapturingKnownPubLocation
+                val cleanIdentifier = uid.trim()
+                val isIdentifierValid = cleanIdentifier.length >= 6 && (
+                    cleanIdentifier.contains("@") ||
+                        cleanIdentifier.all(Char::isDigit) ||
+                        cleanIdentifier.startsWith("+")
+                    )
                 FleearnPrimaryButton(
                     text = when {
                         isCapturingKnownPubLocation -> "Verifying GPS Location..."
                         isLoading -> "Authenticating..."
                         else -> strings.loginTitle
                     },
-                    enabled = !loginBusy && uid.length == 10 && pin.length == 6,
+                    enabled = !loginBusy && isIdentifierValid && pin.length == 6,
                     onClick = {
                         isPinKeypadActive = false
-                        performLogin(uid, pin, mfaCode.takeIf { showMfaField && it.isNotBlank() })
+                        performLogin(cleanIdentifier, pin, mfaCode.takeIf { showMfaField && it.isNotBlank() })
                     },
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "login_submit_btn"
@@ -953,7 +958,7 @@ fun LoginScreen(
                             BiometricAuthManager.authenticate(
                                 context = context,
                                 title = "Biometric Login (Premium)",
-                                subtitle = "UID ${target.uid} (${target.name}) লগইন করতে ফিঙ্গারপ্রিন্ট দিন",
+                                subtitle = "Scan fingerprint to sign in to UID ${target.uid} (${target.name})",
                                 onSuccess = {
                                     performBiometricLogin(target.uid, mfaCode.takeIf { showMfaField && it.isNotBlank() })
                                 },
@@ -1009,8 +1014,8 @@ fun LoginScreen(
                     isPinKeypadActive = false
                     if (showMfaField) {
                         runCatching { mfaFocusRequester.requestFocus() }
-                    } else if (!isLoading && !isCapturingKnownPubLocation && uid.length == 10 && pin.length == 6) {
-                        performLogin(uid, pin, null)
+                    } else if (!isLoading && !isCapturingKnownPubLocation && uid.trim().length >= 6 && pin.length == 6) {
+                        performLogin(uid.trim(), pin, null)
                     }
                 }
             )
@@ -1076,7 +1081,7 @@ fun LoginScreen(
             },
             text = {
                 Text(
-                    text = "দয়া করে নির্দিষ্ট সময় পর চেষ্টা করুন",
+                    text = LocalFleearnStrings.current.maintenanceDefaultTitle,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1086,7 +1091,7 @@ fun LoginScreen(
                     onClick = onDismissMaintenancePopup,
                     modifier = Modifier.testTag("maintenance_popup_ok_btn")
                 ) {
-                    Text("ঠিক আছে")
+                    Text(LocalFleearnStrings.current.confirmText)
                 }
             }
         )
@@ -1118,17 +1123,17 @@ private fun PublisherLoginLocationDialog(
                 isGpsOn = UserLocationManager.isDeviceLocationEnabled(context)
                 if (!hasPerm) {
                     isCapturing = false
-                    errorMsg = "লোকেশন পারমিশন অনুমতি দিন।"
+                    errorMsg = "Please grant location permission."
                 } else if (!isGpsOn) {
                     isCapturing = false
-                    errorMsg = "ফোনের GPS লোকেশন অন করুন।"
+                    errorMsg = "Please turn on your phone's GPS location."
                 } else {
                     val captured = UserLocationManager.fetchCurrentLocation(context, forceFresh = true)
                     isCapturing = false
                     if (captured != null) {
                         onLocationCaptured(captured.latitude, captured.longitude, captured.address)
                     } else {
-                        errorMsg = "লাইভ লোকেশন পাওয়া যায়নি। ফোনের Location (GPS) চালু রেখে পুনরায় চেষ্টা করুন।"
+                        errorMsg = "Unable to capture live location. Keep Location (GPS) ON and try again."
                     }
                 }
             }
@@ -1145,7 +1150,7 @@ private fun PublisherLoginLocationDialog(
         if (hasPerm && isGpsOn) {
             attemptCaptureAndLogin()
         } else if (!hasPerm) {
-            errorMsg = "পারমিশন ছাড়া পাবলিশার লগইন সম্ভব নয়।"
+            errorMsg = "Publisher login requires location permission."
         }
     }
 
@@ -1192,7 +1197,7 @@ private fun PublisherLoginLocationDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "পাবলিশার অ্যাকাউন্ট ($uid) এ লগইন করতে লোকেশন পারমিশন এবং ফোনের GPS লোকেশন অন করা বাধ্যতামূলক। এডমিন প্যানেল থেকে নিরাপত্তা ও লাইভ লোকেশন যাচাইয়ের জন্য এটি প্রয়োজন।",
+                    text = "Location permission and GPS must be turned ON to sign in to publisher account ($uid). This is required for security and live location verification by Admin.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -57,6 +57,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.core.localization.LocalAppCurrency
+import com.example.core.localization.LocalFleearnStrings
 import com.example.core.localization.formatMoney
 import com.example.data.remote.ReferralOverviewResponse
 import com.example.data.remote.UserPostedJobsResponse
@@ -206,7 +207,7 @@ fun SendMoneyScreen(
                                 BiometricAuthManager.authenticate(
                                     context = context,
                                     title = "Biometric PIN Bypass",
-                                    subtitle = "Send Money নিশ্চিত করতে ফিঙ্গারপ্রিন্ট দিন",
+                                    subtitle = "Scan fingerprint to confirm Send Money",
                                     onSuccess = {
                                         val unlocked = onRequestBiometricPin()
                                         if (unlocked != null) {
@@ -317,7 +318,12 @@ fun WithdrawScreen(
     val isMethodEnabled = when (method) {
         "bKash" -> withdrawBanks.bkashEnabled
         "Nagad" -> withdrawBanks.nagadEnabled
+        "Upay" -> withdrawBanks.upayEnabled
         "Redotpay" -> withdrawBanks.redotpayEnabled
+        "Binance" -> withdrawBanks.binanceEnabled
+        "Wise" -> withdrawBanks.wiseEnabled
+        "Payoneer" -> withdrawBanks.payoneerEnabled
+        "VISA Card" -> withdrawBanks.visaCardEnabled
         "Swift" -> withdrawBanks.swiftEnabled
         else -> true
     }
@@ -332,8 +338,9 @@ fun WithdrawScreen(
     } else null
 
     val isDestinationValid = when (method) {
-        "bKash", "Nagad" -> wallet.length >= 10
-        "Redotpay" -> wallet.trim().isNotBlank()
+        "bKash", "Nagad", "Upay" -> wallet.length >= 10
+        "Redotpay", "Binance", "Wise", "Payoneer" -> wallet.trim().isNotBlank()
+        "VISA Card" -> wallet.filter(Char::isDigit).length >= 12 && accountHolderName.trim().isNotBlank()
         "Swift" -> bankName.trim().isNotBlank() &&
             accountHolderName.trim().isNotBlank() &&
             accountNumber.trim().isNotBlank() &&
@@ -389,26 +396,31 @@ fun WithdrawScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     FleearnTrackedLabel("WALLET / BANK METHOD")
-                    val methods = listOf("bKash", "Nagad", "Redotpay", "Swift")
+                    val methods = listOf("bKash", "Nagad", "Upay", "Redotpay", "Binance", "Wise", "Payoneer", "VISA Card", "Swift")
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        methods.chunked(2).forEach { rowMethods ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        methods.chunked(3).forEach { rowMethods ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 rowMethods.forEach { m ->
                                     val selected = method == m
                                     val enabledForBank = when (m) {
                                         "bKash" -> withdrawBanks.bkashEnabled
                                         "Nagad" -> withdrawBanks.nagadEnabled
+                                        "Upay" -> withdrawBanks.upayEnabled
                                         "Redotpay" -> withdrawBanks.redotpayEnabled
+                                        "Binance" -> withdrawBanks.binanceEnabled
+                                        "Wise" -> withdrawBanks.wiseEnabled
+                                        "Payoneer" -> withdrawBanks.payoneerEnabled
+                                        "VISA Card" -> withdrawBanks.visaCardEnabled
                                         else -> withdrawBanks.swiftEnabled
                                     }
                                     Surface(
-                                        shape = RoundedCornerShape(16.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         color = if (selected) ext.softAccentBg else if (ext.isDark) Color(0xFF191115) else MaterialTheme.colorScheme.surface,
                                         tonalElevation = 0.dp,
                                         border = BorderStroke(1.dp, if (selected) FleearnMagenta else ext.glassBorder),
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(16.dp))
+                                            .clip(RoundedCornerShape(14.dp))
                                             .clickable {
                                                 method = m
                                                 wallet = ""
@@ -418,20 +430,24 @@ fun WithdrawScreen(
                                         Box(
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
-                                                .padding(vertical = 12.dp, horizontal = 8.dp),
+                                                .padding(vertical = 10.dp, horizontal = 6.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = if (enabledForBank) m else "$m (বন্ধ)",
+                                                text = if (enabledForBank) m else "$m (Off)",
                                                 color = if (!enabledForBank) MaterialTheme.colorScheme.error
                                                 else if (selected) FleearnMagentaBright
                                                 else MaterialTheme.colorScheme.onSurface,
+                                                fontSize = 12.sp,
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
+                                }
+                                repeat((3 - rowMethods.size).coerceAtLeast(0)) {
+                                    Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
@@ -445,7 +461,7 @@ fun WithdrawScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "এই ব্যাংক উইথড্র বন্ধ রয়েছে",
+                                text = LocalFleearnStrings.current.withdrawBankClosed,
                                 color = MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(12.dp)
@@ -455,7 +471,7 @@ fun WithdrawScreen(
 
                     Spacer(Modifier.height(14.dp))
                     when (method) {
-                        "bKash", "Nagad" -> {
+                        "bKash", "Nagad", "Upay" -> {
                             FleearnTrackedLabel("$method WALLET NUMBER")
                             FleearnDarkInputField(
                                 value = wallet,
@@ -466,13 +482,32 @@ fun WithdrawScreen(
                                 testTag = "withdraw_wallet_input"
                             )
                         }
-                        "Redotpay" -> {
-                            FleearnTrackedLabel("REDOTPAY UID / EMAIL")
+                        "Redotpay", "Binance", "Wise", "Payoneer" -> {
+                            FleearnTrackedLabel("${method.uppercase()} ID / EMAIL")
                             FleearnDarkInputField(
                                 value = wallet,
                                 onValueChange = { wallet = it },
-                                placeholder = "Enter Redotpay UID or Email",
+                                placeholder = "Enter $method ID or Email",
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                                testTag = "withdraw_wallet_input"
+                            )
+                        }
+                        "VISA Card" -> {
+                            FleearnTrackedLabel("VISA CARD HOLDER & NUMBER")
+                            FleearnDarkInputField(
+                                value = accountHolderName,
+                                onValueChange = { accountHolderName = it },
+                                placeholder = "Card Holder Name",
+                                modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
+                                testTag = "withdraw_visa_holder_input"
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            FleearnDarkInputField(
+                                value = wallet,
+                                onValueChange = { wallet = it.filter(Char::isDigit).take(16) },
+                                placeholder = "Card Number (16 digits)",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.onFocusChanged { if (it.isFocused) isPinKeypadActive = false },
                                 testTag = "withdraw_wallet_input"
                             )
@@ -545,7 +580,7 @@ fun WithdrawScreen(
                                 BiometricAuthManager.authenticate(
                                     context = context,
                                     title = "Biometric PIN Bypass",
-                                    subtitle = "উইথড্র রিকোয়েস্ট কনফার্ম করতে ফিঙ্গারপ্রিন্ট দিন",
+                                    subtitle = "Scan fingerprint to confirm withdrawal",
                                     onSuccess = {
                                         val unlocked = onRequestBiometricPin()
                                         if (unlocked != null) {
@@ -629,8 +664,8 @@ fun WithdrawScreen(
 
     if (showManualNoticeDialog) {
         ManualProcessingNoticeDialog(
-            title = "উইথড্র ম্যানুয়াল প্রসেসিং",
-            message = "আমাদের পেমেন্ট সার্ভিসটি বর্তমানে ম্যানুয়ালি প্রসেস করা হয়। আপনার উইথড্র রিকোয়েস্ট সম্পন্ন হতে ১ থেকে ৩৬ ঘণ্টা সময় লাগতে পারে। অনুগ্রহ করে অপেক্ষা করুন।",
+            title = "Manual Withdrawal Processing",
+            message = "Withdrawals are processed manually by our finance team. Please allow 1 to 36 hours for completion.",
             onConfirm = {
                 showManualNoticeDialog = false
                 val payload = if (method == "Swift") {
@@ -652,12 +687,14 @@ fun WithdrawScreen(
 @Composable
 fun TargetAndBonusScreen(
     progress: TargetProgress,
+    streakCount: Int = 0,
     onBack: () -> Unit,
-    onClaim: (String) -> Unit
+    onClaim: (String) -> Unit,
+    onClaimStreak: () -> Unit = {}
 ) {
     SubScreenScaffold(
         title = "Target & bonus",
-        subtitle = "Verified referral milestones (Basic/Standard/Premium)",
+        subtitle = "Verified referral milestones & 1000-day streak",
         onBack = onBack
     ) {
         Column(
@@ -667,35 +704,68 @@ fun TargetAndBonusScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 118.dp)
         ) {
+            FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Daily Streak Check-In ($streakCount / 1000 days)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Check in daily toward the 1,000-day loyalty reward",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { (streakCount.toFloat() / 1000f).coerceIn(0f, 1f) },
+                    color = FleearnMagenta,
+                    trackColor = LocalFleearnColors.current.softAccentBg,
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("$streakCount / 1000", fontWeight = FontWeight.SemiBold)
+                    FleearnPrimaryButton(
+                        text = if (streakCount >= 1000) "Completed" else "Check In",
+                        enabled = streakCount < 1000,
+                        onClick = onClaimStreak
+                    )
+                }
+            }
             TargetCard(
-                title = "Daily Target (5 Verified Referrals)",
-                subtitle = "Reward: 100 BDT · Daily active plan referrals",
+                title = "Daily Target (4 Verified Referrals)",
+                subtitle = "Reward: 50 BDT · Daily active plan referrals",
                 current = progress.dailyRefs,
-                target = progress.dailyTarget.takeIf { it > 0 } ?: 5,
+                target = progress.dailyTarget.takeIf { it > 0 } ?: 4,
                 claimed = progress.dailyClaimed,
                 onClaim = { onClaim("DAILY") }
             )
             TargetCard(
-                title = "Weekly Target (20 Verified Referrals)",
-                subtitle = "Reward: 250 BDT · Weekly verified referrals",
+                title = "Weekly Target (15 Verified Referrals)",
+                subtitle = "Reward: 100 BDT · Weekly verified referrals",
                 current = progress.weeklyRefs,
-                target = progress.weeklyTarget.takeIf { it > 0 } ?: 20,
+                target = progress.weeklyTarget.takeIf { it > 0 } ?: 15,
                 claimed = progress.weeklyClaimed,
                 onClaim = { onClaim("WEEKLY") }
             )
             TargetCard(
-                title = "Monthly Target (50 Verified Referrals)",
-                subtitle = "Reward: 500 BDT · Full calendar month (1st – end of month)",
+                title = "Monthly Target (30 Verified Referrals)",
+                subtitle = "Reward: 150 BDT · Full calendar month (1st – end of month)",
                 current = progress.monthlyRefs,
-                target = progress.monthlyTarget.takeIf { it > 0 } ?: 50,
+                target = progress.monthlyTarget.takeIf { it > 0 } ?: 30,
                 claimed = progress.monthlyClaimed,
                 onClaim = { onClaim("MONTHLY") }
             )
             TargetCard(
-                title = "Yearly Target (500 Verified Referrals)",
-                subtitle = "Reward: 1,000 BDT · Calendar year (Jan 1 – Dec 31)",
+                title = "Yearly Target (150 Verified Referrals)",
+                subtitle = "Reward: 300 BDT · Calendar year (Jan 1 – Dec 31)",
                 current = progress.yearlyRefs,
-                target = progress.yearlyTarget.takeIf { it > 0 } ?: 500,
+                target = progress.yearlyTarget.takeIf { it > 0 } ?: 150,
                 claimed = progress.yearlyClaimed,
                 onClaim = { onClaim("YEARLY") }
             )
@@ -746,12 +816,12 @@ private fun PlanRequiredGateBanner(planExpired: Boolean) {
             Icon(Icons.Outlined.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.error)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (planExpired) "প্ল্যানের মেয়াদ শেষ হয়েছে" else "প্ল্যান সক্রিয় নেই",
+                    text = if (planExpired) "Membership Plan Expired" else "No Active Membership Plan",
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.error
                 )
                 Text(
-                    text = "কাজ ও ইনকাম করতে আগে মেম্বারশিপ প্ল্যান (Basic / Standard / Premium) কিনুন বা রিনিউ করুন।",
+                    text = "Activate or renew a membership plan (Basic / Standard / Premium) in Settings -> Plan to unlock tasks and earnings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -767,15 +837,16 @@ private fun ManualProcessingNoticeDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = LocalFleearnStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
-            FleearnPrimaryButton(text = "সাবমিট করুন", onClick = onConfirm)
+            FleearnPrimaryButton(text = strings.submitText, onClick = onConfirm)
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("বাতিল") }
+            TextButton(onClick = onDismiss) { Text(strings.cancelText) }
         }
     )
 }
@@ -794,7 +865,7 @@ fun ReferralScreen(
 
     SubScreenScaffold(
         title = "Referral",
-        subtitle = "3-generation commission network",
+        subtitle = "5-generation plan commission network",
         onBack = onBack
     ) {
         FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
@@ -805,7 +876,7 @@ fun ReferralScreen(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "Commission when referred member activates a plan: Gen 1 = 100 FSD · Gen 2 = 30 FSD · Gen 3 = 20 FSD",
+                "Basic: 80/30/20/10/5 · Standard: 120/50/30/20/10 · Premium: 200/100/50/30/15 BDT (Gen 1–5)",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -934,15 +1005,18 @@ fun LeaderboardScreen(
     onBack: () -> Unit
 ) {
     LaunchedEffect(Unit) { onLoad(null) }
+    val strings = LocalFleearnStrings.current
     val currency = LocalAppCurrency.current
     val ext = LocalFleearnColors.current
     var selectedTeam by remember { mutableStateOf<String?>(null) }
     val rankedEntries = remember(entries) {
         entries.sortedByDescending { it.balanceBdt }
     }
+    val podiumTop3 = remember(rankedEntries) { rankedEntries.take(3) }
+    val remainingEntries = remember(rankedEntries) { rankedEntries.drop(3).take(97) }
 
     SubScreenScaffold(
-        title = "Leaderboard",
+        title = strings.leaderboardTitle,
         subtitle = "Top 100 members by balance",
         onBack = onBack
     ) {
@@ -966,7 +1040,7 @@ fun LeaderboardScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 12.dp, bottom = 118.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (rankedEntries.isEmpty()) {
                 item {
@@ -976,9 +1050,132 @@ fun LeaderboardScreen(
                     )
                 }
             }
-            items(rankedEntries.take(100).size) { idx ->
-                val e = rankedEntries[idx]
-                val displayRank = if (e.rank > 0) e.rank else (idx + 1)
+
+            // Vertical Top-3 Podium Stack (#1 Hero at top -> #2 below #1 -> #3 below #2)
+            items(podiumTop3.size) { idx ->
+                val e = podiumTop3[idx]
+                val rank = idx + 1
+                val medalColor = when (rank) {
+                    1 -> ext.goldAccent
+                    2 -> Color(0xFFC0C9D6)
+                    else -> Color(0xFFCD7F32)
+                }
+                val avatarSize = when (rank) {
+                    1 -> 62.dp
+                    2 -> 52.dp
+                    else -> 48.dp
+                }
+                val rankTitle = when (rank) {
+                    1 -> "CHAMPION · #1"
+                    2 -> "RUNNER-UP · #2"
+                    else -> "TOP THREE · #3"
+                }
+                FleearnLuxuryCard(
+                    borderColor = medalColor.copy(alpha = if (rank == 1) 0.85f else 0.55f),
+                    contentPadding = PaddingValues(if (rank == 1) 18.dp else 14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("leaderboard_podium_rank_$rank")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = medalColor.copy(alpha = 0.18f),
+                            border = BorderStroke(1.5.dp, medalColor),
+                            modifier = Modifier.size(avatarSize + 6.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                AsyncImage(
+                                    model = e.photoUrl,
+                                    contentDescription = e.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(avatarSize)
+                                        .clip(CircleShape)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (rank == 1) Icons.Outlined.WorkspacePremium else Icons.Outlined.EmojiEvents,
+                                    contentDescription = rankTitle,
+                                    tint = medalColor,
+                                    modifier = Modifier.size(if (rank == 1) 18.dp else 15.dp)
+                                )
+                                Text(
+                                    text = rankTitle,
+                                    color = medalColor,
+                                    fontSize = if (rank == 1) 11.5.sp else 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    letterSpacing = 1.sp
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = e.name,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = if (rank == 1) 18.sp else 15.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "UID: ${FleearnDomainEngine.maskUidLast4(e.uid)}",
+                                    fontFamily = LocalFleearnFontFamily.current,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (e.activePlan.isNotBlank() && e.activePlan != "NONE") {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = ext.softAccentBg
+                                    ) {
+                                        Text(
+                                            text = e.activePlan,
+                                            color = FleearnMagentaBright,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = formatMoney(e.balanceBdt, currency),
+                                color = ext.profitGreen,
+                                fontFamily = LocalFleearnFontFamily.current,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = if (rank == 1) 16.sp else 14.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (remainingEntries.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    FleearnTrackedLabel("RANKINGS #4 – #${remainingEntries.size + 3}")
+                }
+            }
+
+            items(remainingEntries.size) { idx ->
+                val e = remainingEntries[idx]
+                val displayRank = idx + 4
                 FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -996,7 +1193,7 @@ fun LeaderboardScreen(
                             contentDescription = e.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
                         )
                         Spacer(Modifier.width(10.dp))
@@ -1420,7 +1617,7 @@ fun TeamScreen(
             title = { Text("Switch Team?") },
             text = {
                 Text(
-                    "আপনি কি আপনার বর্তমান টিম '$currentTeamName' থেকে '${target.name}' টিমে সুইচ করতে চান?"
+                    text = "Do you want to switch from your current team '$currentTeamName' to '${target.name}'?"
                 )
             },
             confirmButton = {
@@ -1505,10 +1702,15 @@ fun TypingJobScreen(
     var article by remember { mutableStateOf("") }
     val wordCount = FleearnDomainEngine.countWords(article)
     val canWork = FleearnDomainEngine.canPerformWork(profile)
-    val displayTopic = topicTitle.trim().ifBlank { "আজকের বিষয় অ্যাডমিন প্যানেল থেকে নির্ধারিত হবে" }
+    val activePlan = profile?.activePlan ?: PlanTier.NONE
+    val planDailyLimit = FleearnDomainEngine.typingDailyLimitForPlan(activePlan, profile?.planExpired == true).coerceAtLeast(1)
+    val planReward = FleearnDomainEngine.typingRewardForPlan(activePlan, profile?.planExpired == true)
+        .let { if (it > 0.0) it else FleearnDomainEngine.TYPING_JOB_REWARD_BDT }
+    val rewardLabel = String.format(Locale.US, "৳%.2f", planReward)
+    val displayTopic = topicTitle.trim().ifBlank { "Today's topic will be set from the Admin Panel" }
     SubScreenScaffold(
-        title = "Typing job",
-        subtitle = "300+ words · 50 Poisha (0.50 BDT) · Max 1/day",
+        title = "Typing Job",
+        subtitle = "300+ words · $rewardLabel · Max $planDailyLimit/day (${activePlan.displayName})",
         onBack = onBack
     ) {
         if (!canWork) {
@@ -1521,7 +1723,7 @@ fun TypingJobScreen(
                 .testTag("typing_topic_card")
         ) {
             Text(
-                text = "আজকের লেখার বিষয় (300+ ওয়ার্ড · দিনে সর্বোচ্চ ১টি)",
+                text = "TODAY'S TOPIC (300+ words · Max $planDailyLimit/day)",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = FleearnMagentaBright
@@ -1534,7 +1736,7 @@ fun TypingJobScreen(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "এই বিষয়ের উপর ৩০০+ ওয়ার্ড লিখে সাবমিট করুন। অ্যাডমিন বা মডারেটর অ্যাপ্রুভ করলে ৫০ পয়সা (0.50 টাকা) যুক্ত হবে।",
+                text = "Write 300+ words on the topic above and submit. Once approved by Admin, $rewardLabel will be added to your wallet. Limits: Basic 1/day (৳1.00) · Standard 2/day (৳1.50) · Premium 3/day (৳3.00).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1555,7 +1757,7 @@ fun TypingJobScreen(
         )
         Spacer(Modifier.height(12.dp))
         FleearnPrimaryButton(
-            text = if (isLoading) "Submitting..." else "Submit article (50 Poisha)",
+            text = if (isLoading) "Submitting..." else "Submit Article ($rewardLabel)",
             enabled = !isLoading && canWork && wordCount >= 300,
             onClick = { onSubmitArticle(article) },
             modifier = Modifier.fillMaxWidth()
@@ -1580,6 +1782,7 @@ fun AdsViewScreen(
     val rewardPerLink = FleearnDomainEngine.adRewardForPlan(activePlan, profile?.planExpired == true)
         .let { if (it > 0.0) it else FleearnDomainEngine.AD_VIEW_REWARD_BDT }
     val poishaInt = (rewardPerLink * 100).toInt()
+    val rewardLabel = String.format(Locale.US, "৳%.2f", rewardPerLink)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -1608,8 +1811,8 @@ fun AdsViewScreen(
     var activeUrl by remember { mutableStateOf("") }
 
     SubScreenScaffold(
-        title = "Ads view",
-        subtitle = "৫টি লিংক • প্রতি ২ মিনিটে $poishaInt পয়সা • ৪০ মিনিট পর রিসেট",
+        title = "Ads View",
+        subtitle = "$totalSlots links · $rewardLabel ($poishaInt Poisha) per 1m 30s view · Resets every 1 hour",
         onBack = onBack
     ) {
         LazyColumn(
@@ -1632,21 +1835,21 @@ fun AdsViewScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "এই সেশনের অ্যাড ভিউ: $processedCount / $totalSlots টি",
+                                text = "Session Progress: $processedCount / $totalSlots Links",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = FleearnMagentaBright
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "অর্জিত: ${String.format(Locale.US, "%.2f", completedCount * rewardPerLink)} টাকা (${activePlan.displayName} · $poishaInt পয়সা/লিংক)",
+                                text = "Earned: ৳${String.format(Locale.US, "%.2f", completedCount * rewardPerLink)} (${activePlan.displayName} · $rewardLabel/link)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Icon(
                             imageVector = if (isCycleBlocked || !canWork) Icons.Filled.Lock else Icons.Outlined.PlayCircle,
-                            contentDescription = null,
+                            contentDescription = "Ad View Status",
                             tint = if (isCycleBlocked || !canWork) MaterialTheme.colorScheme.error else FleearnMagentaBright,
                             modifier = Modifier.size(32.dp)
                         )
@@ -1659,7 +1862,7 @@ fun AdsViewScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "৫টি অ্যাড দেখা সম্পন্ন হয়েছে — ৪০ মিনিট পর রিসেট হবে: ${remMinutesTotal} মিনিট ${remSecs} সেকেন্ড বাকি।",
+                                text = "All $totalSlots links completed — resets in ${remMinutesTotal}m ${remSecs}s.",
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
@@ -1692,15 +1895,15 @@ fun AdsViewScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "অ্যাড লিংক #${idx + 1}",
+                            text = "Ad Link #${idx + 1}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         val (badgeText, badgeColor) = when (slotStatus) {
-                            "COMPLETED" -> "সম্পন্ন (+$poishaInt পয়সা)" to ProfitGreen
-                            "LOCKED" -> "লকড" to MaterialTheme.colorScheme.error
-                            else -> if (normalizedLink.isBlank()) "লিংক নেই" to MaterialTheme.colorScheme.onSurfaceVariant
-                            else "অপেক্ষমান" to FleearnMagentaBright
+                            "COMPLETED" -> "Done (+$rewardLabel)" to ProfitGreen
+                            "LOCKED" -> "Locked" to MaterialTheme.colorScheme.error
+                            else -> if (normalizedLink.isBlank()) "No Link" to MaterialTheme.colorScheme.onSurfaceVariant
+                            else "Pending" to FleearnMagentaBright
                         }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -1719,10 +1922,10 @@ fun AdsViewScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = when {
-                            slotStatus == "COMPLETED" -> "এই লিংকে ২ মিনিট ঘুরে দেখার জন্য আপনার অ্যাকাউন্টে $poishaInt পয়সা যোগ হয়েছে।"
-                            slotStatus == "LOCKED" -> "২ মিনিট পূর্ণ হওয়ার আগেই ব্যাক করায় কোনো রিওয়ার্ড দেওয়া হয়নি এবং এই সাইকেলের জন্য লিংকটি লকড হয়েছে।"
-                            normalizedLink.isBlank() -> "অ্যাডমিন প্যানেল থেকে #${idx + 1} লিংক এখনো যুক্ত করা হয়নি।"
-                            else -> "এই লিংকে ক্লিক করে দুই মিনিট ঘুরাঘুরি করুন তাহলে আপনার একাউন্টে $poishaInt পয়সা এড হবে।"
+                            slotStatus == "COMPLETED" -> "You stayed for 1m 30s and earned $rewardLabel ($poishaInt Poisha)."
+                            slotStatus == "LOCKED" -> "Exited before 1m 30s finished. No reward was credited and this link is locked until the 1-hour reset."
+                            normalizedLink.isBlank() -> "Admin has not added Link #${idx + 1} yet."
+                            else -> "Tap to visit and stay on this page for 1 minute 30 seconds to earn $rewardLabel ($poishaInt Poisha)."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1731,12 +1934,12 @@ fun AdsViewScreen(
                     Spacer(Modifier.height(12.dp))
                     FleearnPrimaryButton(
                         text = when {
-                            !canWork -> "প্ল্যান সক্রিয় করুন"
-                            isCycleBlocked && slotStatus == "PENDING" -> "৪০ মিনিট পর রিসেট (${remMinutesTotal}m ${remSecs}s)"
-                            slotStatus == "COMPLETED" -> "সম্পন্ন (+$poishaInt পয়সা)"
-                            slotStatus == "LOCKED" -> "লকড (রিওয়ার্ড নেই)"
-                            normalizedLink.isBlank() -> "লিংক অপেক্ষমান"
-                            else -> "লিংকে ক্লিক করুন"
+                            !canWork -> "Activate a Plan"
+                            isCycleBlocked && slotStatus == "PENDING" -> "Resets in ${remMinutesTotal}m ${remSecs}s"
+                            slotStatus == "COMPLETED" -> "Completed (+$rewardLabel)"
+                            slotStatus == "LOCKED" -> "Locked (No Reward)"
+                            normalizedLink.isBlank() -> "Waiting for Link"
+                            else -> "Open Ad Link"
                         },
                         enabled = canOpen,
                         onClick = {
@@ -1830,9 +2033,9 @@ private fun InAppAdBrowserDialog(
                         ),
                         title = {
                             Column {
-                                Text("অ্যাড ভিজিট #$slotNumber", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Ad Visit #$slotNumber", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    text = "২ মিনিট আগে ব্যাক করলে রিওয়ার্ড বাতিল ও লিংক লক হবে",
+                                    text = "Exiting before 1m 30s cancels the reward and locks this link",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1886,13 +2089,13 @@ private fun InAppAdBrowserDialog(
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "পেজ রেন্ডারার থেমে গেছে",
+                        text = "Page Renderer Paused",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "ভিজিট টাইমার চালু আছে। পেজটি রিলোড করুন অথবা এক্সটার্নাল ব্রাউজারে ওপেন করুন।",
+                        text = "Visit timer is still running. Tap Reload or open in external browser.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -2278,7 +2481,7 @@ fun MobileRechargeScreen(
                 FleearnTrackedLabel("PHONE CONTACTS")
                 if (!hasContactsPermission) {
                     Text(
-                        text = "আপনার ফোনের কন্টাক্ট লিস্ট থেকে নম্বর সিলেক্ট করে দ্রুত রিচার্জ করতে Contacts পারমিশন দিন।",
+                        text = "Grant Contacts permission to pick a mobile number directly from your phonebook for quick recharge.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2366,8 +2569,8 @@ fun MobileRechargeScreen(
 
     if (showManualNoticeDialog) {
         ManualProcessingNoticeDialog(
-            title = "রিচার্জ ম্যানুয়াল প্রসেসিং",
-            message = "আমাদের মোবাইল রিচার্জ সার্ভিস ম্যানুয়ালি প্রসেস করা হয়। আপনার রিচার্জ সম্পন্ন হতে ১ থেকে ৩৬ ঘণ্টা সময় লাগতে পারে।",
+            title = "Manual Recharge Processing",
+            message = "Mobile recharges are processed manually by our team. Delivery usually completes within 1 to 36 hours.",
             onConfirm = {
                 showManualNoticeDialog = false
                 onSubmitRecharge(operator.displayName, number.trim(), amountVal)
@@ -2492,8 +2695,8 @@ fun DriveOffersScreen(
     val pendingOffer = selectedOffer
     if (showManualNoticeDialog && pendingOffer != null) {
         ManualProcessingNoticeDialog(
-            title = "ড্রাইভ অফার ম্যানুয়াল প্রসেসিং",
-            message = "আমাদের ড্রাইভ অফার সার্ভিস ম্যানুয়ালি প্রসেস করা হয়। অফার চালু হতে ১ থেকে ৩৬ ঘণ্টা সময় লাগতে পারে।",
+            title = "Manual Drive Offer Processing",
+            message = "Drive offers are activated manually by our team. Activation usually completes within 1 to 36 hours.",
             onConfirm = {
                 showManualNoticeDialog = false
                 onBuyDriveOffer(operator.displayName, number.trim(), pendingOffer.priceBdt, pendingOffer.id)
@@ -2603,8 +2806,8 @@ fun GameTopUpScreen(
     val pendingPkg = selectedPkg
     if (showManualNoticeDialog && pendingPkg != null) {
         ManualProcessingNoticeDialog(
-            title = "টপআপ ম্যানুয়াল প্রসেসিং",
-            message = "আমাদের গেম টপআপ সার্ভিস ম্যানুয়ালি প্রসেস করা হয়। আপনার ডায়মন্ড ডেলিভারি হতে ১ থেকে ৩৬ ঘণ্টা সময় লাগতে পারে।",
+            title = "Manual Game TopUp Processing",
+            message = "Game TopUps are delivered manually by our team. Please allow 1 to 36 hours for completion.",
             onConfirm = {
                 showManualNoticeDialog = false
                 onSubmitTopUp(selectedGame, pendingPkg.id, playerUid.trim())
@@ -2892,3 +3095,204 @@ fun PostJobHubScreen(
         )
     }
 }
+
+@Composable
+fun RoastingCampaignScreen(
+    profile: UserProfile?,
+    roastingCurrent: RoastingCurrentResponse?,
+    isLoading: Boolean,
+    onRefresh: () -> Unit,
+    onSubmitComment: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    LaunchedEffect(Unit) { onRefresh() }
+    val strings = LocalFleearnStrings.current
+    val currency = LocalAppCurrency.current
+    val ext = LocalFleearnColors.current
+    val canWork = FleearnDomainEngine.canPerformWork(profile)
+    val config = roastingCurrent?.config ?: RoastingCampaignConfig()
+    val submittedToday = roastingCurrent?.submittedToday == true
+    val mySubmissions = roastingCurrent?.mySubmissions.orEmpty()
+    var commentText by remember { mutableStateOf("") }
+
+    SubScreenScaffold(
+        title = strings.roastingCampaignHeader,
+        subtitle = if (config.active) {
+            "${strings.roastingRewardUponApproval}: +${formatMoney(config.rewardBdt, currency)}"
+        } else {
+            strings.roastingClosed
+        },
+        onBack = onBack
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 118.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (!canWork) {
+                FleearnLuxuryCard(
+                    borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth().testTag("roasting_plan_required_card")
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Outlined.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        Text(
+                            text = strings.roastingPlanRequired,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            if (!config.active) {
+                DashedEmptyStateCard(
+                    icon = Icons.Outlined.Whatshot,
+                    title = strings.roastingClosed
+                )
+            } else {
+                FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                    if (config.imageUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = config.imageUrl,
+                            contentDescription = config.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(210.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = config.title.ifBlank { strings.roastingCampaignHeader },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = ext.softAccentBg
+                        ) {
+                            Text(
+                                text = "+${formatMoney(config.rewardBdt, currency)}",
+                                color = FleearnMagentaBright,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                    if (config.promptText.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = config.promptText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    if (submittedToday) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ext.profitGreen.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ext.profitGreen.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth().testTag("roasting_already_submitted_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = ext.profitGreen)
+                                Text(
+                                    text = strings.roastingAlreadySubmitted,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ext.profitGreen,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    } else {
+                        FleearnDarkInputField(
+                            value = commentText,
+                            onValueChange = { commentText = it },
+                            placeholder = strings.roastingCommentHint,
+                            singleLine = false,
+                            modifier = Modifier.heightIn(min = 100.dp),
+                            testTag = "roasting_comment_input"
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        FleearnPrimaryButton(
+                            text = if (isLoading) "..." else strings.roastingSubmitButton,
+                            enabled = !isLoading && canWork && commentText.trim().length >= 3,
+                            onClick = {
+                                val textToSend = commentText.trim()
+                                commentText = ""
+                                onSubmitComment(textToSend)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            testTag = "roasting_submit_btn"
+                        )
+                    }
+                }
+            }
+
+            if (mySubmissions.isNotEmpty()) {
+                FleearnTrackedLabel(strings.roastingMySubmissions.uppercase())
+                mySubmissions.forEach { sub ->
+                    val statusColor = when (sub.status.uppercase()) {
+                        "APPROVED" -> ext.profitGreen
+                        "REJECTED" -> MaterialTheme.colorScheme.error
+                        else -> ext.warningAmber
+                    }
+                    FleearnLuxuryCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = sub.dateKey.ifBlank { sub.createdAtIso.take(10) },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = statusColor.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f))
+                            ) {
+                                Text(
+                                    text = sub.status.uppercase(),
+                                    color = statusColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(sub.commentText, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "+${formatMoney(sub.rewardBdt, currency)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FleearnMagentaBright,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

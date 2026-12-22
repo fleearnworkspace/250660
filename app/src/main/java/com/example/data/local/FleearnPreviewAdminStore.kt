@@ -1490,9 +1490,9 @@ class FleearnPreviewAdminStore(
             .getOrElse { return@withLock Result.failure(it) }
         val next = state.copy(
             companyConfig = CompanyConfig(
-                companyName = req.companyConfig.companyName.trim().ifBlank { "Fleearn Bangladesh Ltd." },
+                companyName = req.companyConfig.companyName.trim(),
                 email = req.companyConfig.email.trim().ifBlank { "hello.fleearn@yahoo.com" },
-                address = req.companyConfig.address.trim().ifBlank { "Chittagong, Bangladesh" },
+                address = req.companyConfig.address.trim(),
                 website = req.companyConfig.website.trim().ifBlank { "www.fleearn.site" }
             ),
             ratesConfig = req.ratesConfig,
@@ -1865,7 +1865,7 @@ class FleearnPreviewAdminStore(
                     id = "tx_${UUID.randomUUID().toString().take(8)}",
                     uid = sub.uid,
                     type = "TYPING_JOB",
-                    title = "Typing Job Approved (50 Poisha)",
+                    title = "Typing Job Approved",
                     amountBdt = reward,
                     isCredit = true,
                     status = "COMPLETED",

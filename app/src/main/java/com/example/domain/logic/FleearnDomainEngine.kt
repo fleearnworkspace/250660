@@ -62,31 +62,37 @@ object FleearnDomainEngine {
     const val TEAM_CREATE_FEE_BDT = 1500.0
     const val PRODUCT_POST_FEE_BDT = 25.0
     const val TYPING_JOB_MIN_WORDS = 300
-    const val TYPING_JOB_REWARD_BDT = 0.50
+    const val TYPING_JOB_REWARD_BDT = 1.50
+    const val TYPING_DAILY_LIMIT = 2
+    const val LOCAL_PAYMENT_FLAT_FEE_BDT = 5.0
+    const val KYC_FEE_BDT = 10.0
+    const val CUSTOM_UID_FEE_BDT = 150.0
     const val SMM_PLACEMENT_FEE_BDT = 20.0
     const val SMM_EMAIL_PRICE_BDT = 0.0
-    const val AD_VIEW_REWARD_BDT = 0.10
-    const val AD_VIEW_DURATION_SECONDS = 120
+    const val AD_VIEW_REWARD_BDT = 0.15
+    const val AD_VIEW_DURATION_SECONDS = 90
     const val AD_VIEW_DAILY_LIMIT = 5
-    const val AD_VIEW_COOLDOWN_MINUTES = 40
-    const val AD_VIEW_COOLDOWN_MS = 40L * 60L * 1000L
+    const val AD_VIEW_COOLDOWN_MINUTES = 60
+    const val AD_VIEW_COOLDOWN_MS = 60L * 60L * 1000L
     const val PLAN_VALIDITY_DAYS = 30
     const val PLAN_GRACE_CANCEL_DAYS = 30
 
-    const val REFERRAL_GEN_1_BDT = 100.0
+    const val REFERRAL_GEN_1_BDT = 80.0
     const val REFERRAL_GEN_2_BDT = 30.0
     const val REFERRAL_GEN_3_BDT = 20.0
+    const val REFERRAL_GEN_4_BDT = 10.0
+    const val REFERRAL_GEN_5_BDT = 5.0
 
-    const val TARGET_DAILY_COUNT = 5
-    const val TARGET_DAILY_BONUS_BDT = 100.0
-    const val TARGET_WEEKLY_COUNT = 20
-    const val TARGET_WEEKLY_BONUS_BDT = 250.0
-    const val TARGET_MONTHLY_COUNT = 50
-    const val TARGET_MONTHLY_BONUS_BDT = 500.0
-    const val TARGET_YEARLY_COUNT = 500
-    const val TARGET_YEARLY_BONUS_BDT = 1000.0
-    const val STREAK_BONUS_DAYS = 500
-    const val STREAK_BONUS_BDT = 1000.0
+    const val TARGET_DAILY_COUNT = 4
+    const val TARGET_DAILY_BONUS_BDT = 50.0
+    const val TARGET_WEEKLY_COUNT = 15
+    const val TARGET_WEEKLY_BONUS_BDT = 100.0
+    const val TARGET_MONTHLY_COUNT = 30
+    const val TARGET_MONTHLY_BONUS_BDT = 150.0
+    const val TARGET_YEARLY_COUNT = 150
+    const val TARGET_YEARLY_BONUS_BDT = 300.0
+    const val STREAK_BONUS_DAYS = 1000
+    const val STREAK_BONUS_BDT = 100.0
 
     val SECURITY_QUESTIONS = listOf(
         1 to "What is your favorite food?",
@@ -112,7 +118,35 @@ object FleearnDomainEngine {
     }
 
     fun adRewardForPlan(plan: PlanTier, planExpired: Boolean = false): Double =
-        if (planExpired) 0.0 else plan.adViewRewardBdt
+        if (planExpired || plan == PlanTier.NONE) 0.0 else AD_VIEW_REWARD_BDT
+
+    fun quizRewardForPlan(
+        plan: PlanTier,
+        rates: com.example.domain.model.PlatformRatesConfig = com.example.domain.model.PlatformRatesConfig(),
+        planExpired: Boolean = false
+    ): Double = when {
+        planExpired || plan == PlanTier.NONE -> 0.0
+        plan == PlanTier.BASIC -> rates.quizRewardBasicBdt
+        plan == PlanTier.STANDARD -> rates.quizRewardStandardBdt
+        plan == PlanTier.PREMIUM -> rates.quizRewardPremiumBdt
+        else -> 0.0
+    }
+
+    fun typingDailyLimitForPlan(plan: PlanTier, planExpired: Boolean = false): Int = when {
+        planExpired || plan == PlanTier.NONE -> 0
+        plan == PlanTier.BASIC -> 1
+        plan == PlanTier.STANDARD -> 2
+        plan == PlanTier.PREMIUM -> 3
+        else -> 0
+    }
+
+    fun typingRewardForPlan(plan: PlanTier, planExpired: Boolean = false): Double = when {
+        planExpired || plan == PlanTier.NONE -> 0.0
+        plan == PlanTier.BASIC -> 1.00
+        plan == PlanTier.STANDARD -> 1.50
+        plan == PlanTier.PREMIUM -> 3.00
+        else -> 0.0
+    }
 
     /**
      * Exact 10-digit UID generator.

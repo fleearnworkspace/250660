@@ -10,6 +10,7 @@ import com.example.core.crypto.E2ECryptoManager
 import com.example.core.launcher.AppIconSwitcher
 import com.example.core.localization.AppCurrency
 import com.example.core.localization.AppLanguage
+import com.example.core.localization.stringsForLanguage
 import com.example.core.network.NetworkConnectivityObserver
 import com.example.core.rtc.CloudflareSfuManager
 import com.example.core.security.BiometricAuthManager
@@ -124,7 +125,22 @@ data class FleearnUiState(
     val pendingUserPostLoginLocationUid: String? = null,
     val selectedUserLocationHistory: List<UserLocationHistoryItem> = emptyList(),
     val locationHistoryUid: String? = null,
-    val isLoadingLocationHistory: Boolean = false
+    val isLoadingLocationHistory: Boolean = false,
+    val localPaymentBanks: List<LocalPaymentBank> = emptyList(),
+    val myKycStatus: String = "NONE",
+    val myKycRequest: KycRequestItem? = null,
+    val uniqueUidCheck: UniqueUidCheckResult? = null,
+    val freelanceGigs: List<FreelanceGig> = emptyList(),
+    val myFreelanceGigs: List<FreelanceGig> = emptyList(),
+    val myFreelanceOrders: List<FreelanceOrder> = emptyList(),
+    val courses: List<CourseItem> = emptyList(),
+    val myCourses: List<CourseItem> = emptyList(),
+    val adWindowStatus: AdWindowStatus? = null,
+    val todayQuiz: DailyQuizResponse? = null,
+    val roastingCurrent: RoastingCurrentResponse? = null,
+    val driveOperators: List<DriveOperator> = emptyList(),
+    val topUpGames: List<TopUpGame> = emptyList(),
+    val winterlandsReceiptInfo: VerifiedWelcomeInfo? = null
 ) {
     val language: AppLanguage get() = AppLanguage.fromCode(preferences.languageCode)
     val currency: AppCurrency get() = AppCurrency.fromCode(preferences.currencyCode)
@@ -155,6 +171,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
 
     @Volatile
     private var sessionVerifiedPin: String? = null
+
+    private fun s() = stringsForLanguage(_uiState.value.language)
 
     val recentThreads: StateFlow<List<E2EMessageEntity>> = repository.recentThreadsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -365,7 +383,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
 
     private fun checkAndEnforceMaintenance(user: UserProfile, rates: PlatformRatesConfig) {
         if (rates.maintenanceMode && user.role in setOf(UserRole.USER, UserRole.PUBLISHER)) {
-            val title = rates.maintenanceTitle.trim().ifBlank { "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে" }
+            val title = rates.maintenanceTitle.trim().ifBlank { s().maintenanceDefaultTitle }
             viewModelScope.launch {
                 sfuManager.endCall()
                 repository.logout()
@@ -400,8 +418,21 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     private fun syncQuizState(state: FleearnUiState): FleearnUiState {
         val today = todayDateKey()
         val nowMs = System.currentTimeMillis()
+        val serverQuestions = state.todayQuiz
+            ?.takeIf { it.dateKey == today && it.questions.isNotEmpty() }
+            ?.questions
+            ?.mapIndexed { idx, q ->
+                QuizQuestion(
+                    id = idx + 1,
+                    question = q.question,
+                    options = q.options,
+                    correctIndex = q.correctIndex,
+                    category = "Daily"
+                )
+            }
+        val resolvedQuestions = serverQuestions ?: QuizBank.dailyQuestionsForDate(today, state.language)
         val uid = state.currentUser?.uid ?: return state.copy(
-            dailyQuizQuestions = QuizBank.dailyQuestionsForDate(today),
+            dailyQuizQuestions = resolvedQuestions,
             dailyQuizState = DailyQuizState(),
             dailyAdViewState = DailyAdViewState()
         )
@@ -431,7 +462,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             else -> storedAd.copy(slotStatuses = normalizeAdSlotStatuses(storedAd.slotStatuses))
         }
         return state.copy(
-            dailyQuizQuestions = QuizBank.dailyQuestionsForDate(today),
+            dailyQuizQuestions = resolvedQuestions,
             dailyQuizState = active,
             dailyAdViewState = activeAd
         )
@@ -547,7 +578,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     }
                     val curUser = _uiState.value.currentUser
                     if (status.maintenanceMode && curUser != null && curUser.role in setOf(UserRole.USER, UserRole.PUBLISHER)) {
-                        val title = status.maintenanceTitle.trim().ifBlank { "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে" }
+                        val title = status.maintenanceTitle.trim().ifBlank { s().maintenanceDefaultTitle }
                         sfuManager.endCall()
                         repository.logout()
                         _uiState.update {
@@ -663,7 +694,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                                 activeGroupInfo = null,
                                 pendingTotpSetup = null,
                                 pendingPublisherLocationLogin = null,
-                                pendingUserPostLoginLocationUid = if (profile.role == UserRole.USER) profile.uid else null,
+                                pendingUserPostLoginLocationUid = if (profile.role == UserRole.USER && !profile.firstLoginLocationDone) profile.uid else null,
                                 maintenancePopupTitle = null,
                                 statusBanner = res.message ?: "Welcome back, ${profile.name}"
                             )
@@ -698,7 +729,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     } else if (res.message.contains("MAINTENANCE_MODE:")) {
                         val title = res.message.substringAfter("MAINTENANCE_MODE:")
                             .trim()
-                            .ifBlank { "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে" }
+                            .ifBlank { s().maintenanceDefaultTitle }
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
@@ -734,7 +765,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         val decryptedPin = BiometricAuthManager.decryptPin(encrypted)
         if (decryptedPin.isNullOrBlank() || decryptedPin.length != 6) {
             viewModelScope.launch { repository.removeBiometricEnrollment(cleanUid) }
-            showMessage("এই অ্যাকাউন্টের বায়োমেট্রিক ডেটা পাওয়া যায়নি। PIN দিয়ে লগইন করুন।")
+            showMessage(s().biometricNotFound)
             return
         }
         viewModelScope.launch {
@@ -759,7 +790,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                                 isLoading = false,
                                 currentUser = null,
                                 pendingPublisherLocationLogin = null,
-                                errorBanner = "Biometric Login শুধু সক্রিয় Premium প্ল্যান ইউজারদের জন্য। আপনার Premium প্ল্যান সক্রিয় নয়, তাই PIN দিয়ে লগইন করুন।"
+                                errorBanner = s().biometricPremiumOnly
                             )
                         }
                         return@launch
@@ -781,9 +812,9 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                                 activeGroupInfo = null,
                                 pendingTotpSetup = null,
                                 pendingPublisherLocationLogin = null,
-                                pendingUserPostLoginLocationUid = if (profile.role == UserRole.USER) profile.uid else null,
+                                pendingUserPostLoginLocationUid = if (profile.role == UserRole.USER && !profile.firstLoginLocationDone) profile.uid else null,
                                 maintenancePopupTitle = null,
-                                statusBanner = "Biometric Login সফল হয়েছে! স্বাগতম, ${profile.name}"
+                                statusBanner = "${s().biometricLoginSuccess}, ${profile.name}"
                             )
                         )
                     }
@@ -816,7 +847,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     } else if (res.message.contains("MAINTENANCE_MODE:")) {
                         val title = res.message.substringAfter("MAINTENANCE_MODE:")
                             .trim()
-                            .ifBlank { "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে" }
+                            .ifBlank { s().maintenanceDefaultTitle }
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
@@ -896,29 +927,29 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         val user = _uiState.value.currentUser ?: return
         val isActivePremium = user.activePlan == PlanTier.PREMIUM && !user.planExpired
         if (!isActivePremium) {
-            showMessage("Biometric Login ও PIN Bypass শুধু সক্রিয় Premium প্ল্যান ইউজারদের জন্য।")
+            showMessage(s().biometricEnablePremiumOnly)
             return
         }
         val cleanPin = pin.trim()
         if (cleanPin.length != 6 || cleanPin.any { !it.isDigit() }) {
-            showMessage("সঠিক ৬-ডিজিট PIN দিন।")
+            showMessage(s().biometricEnterValidPin)
             return
         }
         val cachedPin = sessionVerifiedPin
         if (cachedPin != null && cachedPin != cleanPin) {
-            showMessage("বর্তমান অ্যাকাউন্টের PIN মেলেনি। সঠিক PIN দিন।")
+            showMessage(s().biometricPinMismatch)
             return
         }
         val encrypted = BiometricAuthManager.encryptPin(cleanPin)
         if (encrypted.isNullOrBlank()) {
-            showMessage("বায়োমেট্রিক কী সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।")
+            showMessage(s().biometricKeySaveFailed)
             return
         }
         sessionVerifiedPin = cleanPin
         viewModelScope.launch {
             repository.setBiometricEnrollment(user.uid, user.name, user.profilePhotoUrl, encrypted)
             _uiState.update {
-                it.copy(statusBanner = "Biometric Login ও PIN Bypass চালু হয়েছে!")
+                it.copy(statusBanner = s().biometricEnabledBanner)
             }
         }
     }
@@ -928,7 +959,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.removeBiometricEnrollment(uid)
             _uiState.update {
-                it.copy(statusBanner = "Biometric Login ও PIN Bypass বন্ধ করা হয়েছে।")
+                it.copy(statusBanner = s().biometricDisabledBanner)
             }
         }
     }
@@ -936,14 +967,14 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     fun decryptCurrentUserBiometricPin(): String? {
         val state = _uiState.value
         if (!state.isCurrentUserBiometricEnabled) {
-            showMessage("Biometric PIN Bypass শুধু সক্রিয় Premium ইউজারদের জন্য যারা এটি চালু করেছেন।")
+            showMessage(s().biometricBypassPremiumOnly)
             return null
         }
         val uid = state.currentUser?.uid ?: return null
         val decrypted = BiometricAuthManager.decryptPin(state.preferences.biometricEncryptedPins[uid])
         if (decrypted.isNullOrBlank() || decrypted.length != 6) {
             viewModelScope.launch { repository.removeBiometricEnrollment(uid) }
-            showMessage("বায়োমেট্রিক PIN পুনরায় সেটআপ করতে হবে।")
+            showMessage(s().biometricResetNeeded)
             return null
         }
         return decrypted
@@ -966,7 +997,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                             myResellOrders = emptyList(),
                             activeGroupInfo = null,
                             currentUser = res.data.profile,
-                            pendingUserPostLoginLocationUid = if (res.data.profile.role == UserRole.USER) res.data.profile.uid else null,
+                            pendingUserPostLoginLocationUid = if (res.data.profile.role == UserRole.USER && !res.data.profile.firstLoginLocationDone) res.data.profile.uid else null,
                             statusBanner = "Google Authenticator verified & linked!"
                         )
                     }
@@ -1211,6 +1242,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                                     lastQuizAttemptAtMs = res.data.lastQuizAttemptAtMs,
                                     unreadNotificationCount = res.data.unreadNotificationCount,
                                     withdrawBanks = res.data.withdrawBanks,
+                                    localPaymentBanks = res.data.localPaymentBanks,
+                                    myKycStatus = res.data.profile.kycStatus,
                                     appUpdatePopup = res.data.appUpdatePopup,
                                     showUpdatePopupDialog = it.showUpdatePopupDialog || triggerPopup
                                 )
@@ -1236,6 +1269,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 val res = repository.fetchAudioCatalog()
                 if (res is RepoResult.Success) _uiState.update { it.copy(audioTracks = res.data) }
             }
+            launch { loadTodayQuiz() }
+            launch { loadRoastingCampaign() }
             launch { repository.pollAndDecryptMessages() }
         }
     }
@@ -1308,7 +1343,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             else -> banks.swiftEnabled
         }
         if (!bankEnabled) {
-            _uiState.update { it.copy(errorBanner = "এই ব্যাংক উইথড্র বন্ধ রয়েছে") }
+            _uiState.update { it.copy(errorBanner = s().withdrawBankClosed) }
             return
         }
         val err = FleearnDomainEngine.validateWithdrawal(
@@ -1329,7 +1364,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     it.copy(
                         isLoading = false,
                         currentUser = res.data,
-                        statusBanner = "উইথড্র রিকোয়েস্ট জমা হয়েছে (১–৩৬ ঘন্টার মধ্যে ম্যানুয়ালি প্রসেস হবে)।"
+                        statusBanner = s().withdrawRequestSubmitted
                     )
                 }
                 is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
@@ -1457,6 +1492,25 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun claimDailyStreak() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.claimDailyStreak()) {
+                is RepoResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            currentUser = res.data,
+                            statusBanner = res.message ?: "Daily streak claimed!"
+                        )
+                    }
+                    loadUserFeeds()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
     fun loadNotices() {
         viewModelScope.launch {
             when (val res = repository.fetchNotices()) {
@@ -1516,7 +1570,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                         it.copy(
                             isLoading = false,
                             currentUser = res.data,
-                            statusBanner = "আপনি '${res.data.teamName}' টিমে যুক্ত হয়েছেন!"
+                            statusBanner = "${s().joinedTeamBanner} '${res.data.teamName}'"
                         )
                     }
                     loadMyTeamMembers()
@@ -1538,6 +1592,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun submitTypingJob(articleText: String) {
+        val user = _uiState.value.currentUser
+        val reward = if (user != null) FleearnDomainEngine.typingRewardForPlan(user.activePlan, user.planExpired) else FleearnDomainEngine.TYPING_JOB_REWARD_BDT
         val err = FleearnDomainEngine.validateTypingArticle(articleText)
         if (err != null) {
             _uiState.update { it.copy(errorBanner = err) }
@@ -1547,7 +1603,10 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isLoading = true) }
             when (val res = repository.submitTypingJob(articleText)) {
                 is RepoResult.Success -> _uiState.update {
-                    it.copy(isLoading = false, statusBanner = "Article submitted for Admin review (+50 Poisha upon approval).")
+                    it.copy(
+                        isLoading = false,
+                        statusBanner = "Article submitted for Admin review (+৳${String.format(java.util.Locale.US, "%.2f", reward)} upon approval)."
+                    )
                 }
                 is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
             }
@@ -1557,7 +1616,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     fun claimAdViewReward() {
         val user = _uiState.value.currentUser ?: return
         if (!FleearnDomainEngine.canPerformWork(user)) {
-            _uiState.update { it.copy(errorBanner = "কাজ শুরু করতে প্রথমে একটি প্ল্যান অ্যাক্টিভ করুন।") }
+            _uiState.update { it.copy(errorBanner = "Please activate a membership plan before starting tasks.") }
             return
         }
         val reward = FleearnDomainEngine.adRewardForPlan(user.activePlan, user.planExpired)
@@ -1567,7 +1626,10 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 is RepoResult.Success -> {
                     repository.recordAdViewTimestamp(System.currentTimeMillis())
                     _uiState.update {
-                        it.copy(currentUser = res.data, statusBanner = "${String.format("%.2f", reward)} BDT ($poisha পয়সা) Ad View reward added!")
+                        it.copy(
+                            currentUser = res.data,
+                            statusBanner = "৳${String.format(java.util.Locale.US, "%.2f", reward)} ($poisha Poisha) Ad View reward added!"
+                        )
                     }
                 }
                 is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
@@ -1606,7 +1668,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 dailyAdViewState = updated,
-                errorBanner = "২ মিনিট পূর্ণ হওয়ার আগেই ব্যাক করায় রিওয়ার্ড দেওয়া হয়নি এবং এই লিংকটি ৪০ মিনিটের জন্য লকড হয়ে গেছে।"
+                errorBanner = "Exited before 1m 30s finished. No reward was added and this link is locked until the 1-hour reset."
             )
         }
         viewModelScope.launch {
@@ -1617,7 +1679,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     fun completeAdViewSlot(slotIndex: Int) {
         val user = _uiState.value.currentUser ?: return
         if (!FleearnDomainEngine.canPerformWork(user)) {
-            _uiState.update { it.copy(errorBanner = "কাজ শুরু করতে প্রথমে একটি প্ল্যান অ্যাক্টিভ করুন।") }
+            _uiState.update { it.copy(errorBanner = "Please activate a membership plan before starting tasks.") }
             return
         }
         if (slotIndex !in 0 until FleearnDomainEngine.AD_VIEW_DAILY_LIMIT) return
@@ -1651,7 +1713,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                         it.copy(
                             currentUser = res.data,
                             dailyAdViewState = updated,
-                            statusBanner = "অভিনন্দন! $poisha পয়সা (${String.format("%.2f", reward)} BDT) আপনার অ্যাকাউন্টে যোগ হয়েছে।"
+                            statusBanner = "Congratulations! ৳${String.format(java.util.Locale.US, "%.2f", reward)} ($poisha Poisha) added to your account."
                         )
                     }
                 }
@@ -1660,70 +1722,146 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun loadTodayQuiz() {
+        viewModelScope.launch {
+            when (val res = repository.getTodayQuiz()) {
+                is RepoResult.Success -> _uiState.update { state ->
+                    syncQuizState(state.copy(todayQuiz = res.data))
+                }
+                is RepoResult.Error -> Unit
+            }
+        }
+    }
+
+    fun loadRoastingCampaign() {
+        viewModelScope.launch {
+            when (val res = repository.getCurrentRoasting()) {
+                is RepoResult.Success -> _uiState.update { it.copy(roastingCurrent = res.data) }
+                is RepoResult.Error -> Unit
+            }
+        }
+    }
+
+    fun submitRoastingComment(commentText: String) {
+        val clean = commentText.trim()
+        if (clean.length < 3) {
+            _uiState.update { it.copy(errorBanner = s().roastingCommentHint) }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.submitRoasting(clean)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(isLoading = false, statusBanner = s().roastingSubmitSuccess) }
+                    loadRoastingCampaign()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    private fun resolveQuizRewardForUser(user: UserProfile): Double {
+        val tQuiz = _uiState.value.todayQuiz
+        val rates = _uiState.value.ratesConfig
+        return when {
+            user.planExpired -> 0.0
+            user.activePlan == PlanTier.BASIC -> tQuiz?.basicRewardBdt?.takeIf { it > 0.0 } ?: rates.quizRewardBasicBdt
+            user.activePlan == PlanTier.STANDARD -> tQuiz?.standardRewardBdt?.takeIf { it > 0.0 } ?: rates.quizRewardStandardBdt
+            user.activePlan == PlanTier.PREMIUM -> tQuiz?.premiumRewardBdt?.takeIf { it > 0.0 } ?: rates.quizRewardPremiumBdt
+            else -> FleearnDomainEngine.quizRewardForPlan(user.activePlan, rates, user.planExpired)
+        }
+    }
+
     fun submitQuizAnswer(selectedIndex: Int) {
         val user = _uiState.value.currentUser ?: return
         if (!FleearnDomainEngine.canPerformWork(user)) {
-            _uiState.update { it.copy(errorBanner = "কুইজ খেলতে প্রথমে একটি প্ল্যান অ্যাক্টিভ করুন।") }
+            _uiState.update { it.copy(errorBanner = s().quizPlanRequired) }
             return
         }
         val today = todayDateKey()
         val nowMs = System.currentTimeMillis()
-        val questions = QuizBank.dailyQuestionsForDate(today)
+        val questions = _uiState.value.dailyQuizQuestions
+            .ifEmpty { QuizBank.dailyQuestionsForDate(today, _uiState.value.language) }
+        val totalQuestions = questions.size.coerceAtLeast(1)
         val currentMap = parseQuizStates(_uiState.value.preferences.quizStatesJson).toMutableMap()
         val prev = _uiState.value.dailyQuizState.takeIf { it.uid == user.uid } ?: DailyQuizState(uid = user.uid, dateKey = today)
         val cooldownMs = FleearnDomainEngine.quizCooldownMsForPlan(user.activePlan, user.planExpired)
         val inCooldown = prev.lastAttemptAtMs > 0L && (nowMs - prev.lastAttemptAtMs) < cooldownMs && (prev.lockedWrong || prev.rewardClaimed)
-        if (inCooldown || prev.lockedWrong || prev.rewardClaimed || prev.answeredCount >= QuizBank.DAILY_QUESTION_LIMIT) {
+        if (inCooldown || prev.lockedWrong || prev.rewardClaimed || prev.answeredCount >= totalQuestions) {
             return
         }
         val q = questions.getOrNull(prev.answeredCount) ?: return
         val isCorrect = selectedIndex == q.correctIndex
-        val nextState = if (isCorrect) {
-            val nextCorrect = prev.correctCount + 1
-            val completedAll = nextCorrect >= QuizBank.DAILY_QUESTION_LIMIT
-            prev.copy(
-                dateKey = today,
-                answeredCount = prev.answeredCount + 1,
-                correctCount = nextCorrect,
-                rewardClaimed = completedAll,
-                lastAttemptAtMs = if (completedAll) nowMs else prev.lastAttemptAtMs
-            )
-        } else {
-            prev.copy(
+        if (!isCorrect) {
+            val lockedState = prev.copy(
                 dateKey = today,
                 answeredCount = prev.answeredCount + 1,
                 lockedWrong = true,
                 rewardClaimed = false,
                 lastAttemptAtMs = nowMs
             )
-        }
-        currentMap[user.uid] = nextState
-        viewModelScope.launch {
-            quizMapAdapter.toJson(currentMap)?.let { repository.saveQuizStatesJson(it) }
-            _uiState.update {
-                it.copy(
-                    dailyQuizState = nextState,
-                    lastQuizAttemptAtMs = if (nextState.lastAttemptAtMs > 0L) nextState.lastAttemptAtMs else it.lastQuizAttemptAtMs
-                )
+            currentMap[user.uid] = lockedState
+            viewModelScope.launch {
+                quizMapAdapter.toJson(currentMap)?.let { repository.saveQuizStatesJson(it) }
+                _uiState.update {
+                    it.copy(
+                        dailyQuizState = lockedState,
+                        lastQuizAttemptAtMs = nowMs,
+                        errorBanner = s().quizWrongLocked
+                    )
+                }
+                repository.creditQuizReward(today, lockedState.correctCount, totalQuestions, 0.0, timedOutOrWrong = true)
             }
-            if (!isCorrect) {
-                repository.creditQuizReward(today, nextState.correctCount, 0.0, timedOutOrWrong = true)
+            return
+        }
+
+        val nextCorrect = prev.correctCount + 1
+        val completedAll = nextCorrect >= totalQuestions
+        if (!completedAll) {
+            val progressState = prev.copy(
+                dateKey = today,
+                answeredCount = prev.answeredCount + 1,
+                correctCount = nextCorrect
+            )
+            currentMap[user.uid] = progressState
+            viewModelScope.launch {
+                quizMapAdapter.toJson(currentMap)?.let { repository.saveQuizStatesJson(it) }
                 _uiState.update {
-                    it.copy(errorBanner = "ভুল উত্তর! এই সেশনের কুইজ লক হয়ে গেছে।")
+                    it.copy(
+                        dailyQuizState = progressState,
+                        statusBanner = "${s().quizCorrectProgress} (${progressState.correctCount}/$totalQuestions)"
+                    )
                 }
-            } else if (nextState.rewardClaimed) {
-                when (val res = repository.creditQuizReward(today, QuizBank.DAILY_QUESTION_LIMIT, QuizBank.DAILY_REWARD_BDT, timedOutOrWrong = false)) {
-                    is RepoResult.Success -> _uiState.update {
-                        it.copy(
-                            currentUser = res.data,
-                            statusBanner = "5/5 সঠিক! ৫০ পয়সা (0.50 BDT) আপনার ওয়ালেটে যোগ হয়েছে!"
+            }
+        } else {
+            val expectedReward = resolveQuizRewardForUser(user)
+            viewModelScope.launch {
+                _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+                when (val res = repository.creditQuizReward(today, totalQuestions, totalQuestions, expectedReward, timedOutOrWrong = false)) {
+                    is RepoResult.Success -> {
+                        val claimedState = prev.copy(
+                            dateKey = today,
+                            answeredCount = totalQuestions,
+                            correctCount = totalQuestions,
+                            rewardClaimed = true,
+                            lastAttemptAtMs = nowMs
                         )
+                        currentMap[user.uid] = claimedState
+                        quizMapAdapter.toJson(currentMap)?.let { repository.saveQuizStatesJson(it) }
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                currentUser = res.data,
+                                dailyQuizState = claimedState,
+                                lastQuizAttemptAtMs = nowMs,
+                                todayQuiz = it.todayQuiz?.copy(alreadyAttemptedToday = true),
+                                statusBanner = "$totalQuestions/$totalQuestions — ${s().quizCompletedRewardBanner} (+৳${String.format(Locale.US, "%.2f", expectedReward)})"
+                            )
+                        }
                     }
-                    is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-                }
-            } else {
-                _uiState.update {
-                    it.copy(statusBanner = "সঠিক উত্তর! (${nextState.correctCount}/${QuizBank.DAILY_QUESTION_LIMIT})")
+                    is RepoResult.Error -> _uiState.update {
+                        it.copy(isLoading = false, errorBanner = res.message)
+                    }
                 }
             }
         }
@@ -1732,8 +1870,11 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     fun handleQuizTimeout() {
         val user = _uiState.value.currentUser ?: return
         val prev = _uiState.value.dailyQuizState
-        if (prev.lockedWrong || prev.rewardClaimed || prev.answeredCount >= QuizBank.DAILY_QUESTION_LIMIT) return
         val today = todayDateKey()
+        val questions = _uiState.value.dailyQuizQuestions
+            .ifEmpty { QuizBank.dailyQuestionsForDate(today, _uiState.value.language) }
+        val totalQuestions = questions.size.coerceAtLeast(1)
+        if (prev.lockedWrong || prev.rewardClaimed || prev.answeredCount >= totalQuestions) return
         val nowMs = System.currentTimeMillis()
         val currentMap = parseQuizStates(_uiState.value.preferences.quizStatesJson).toMutableMap()
         val nextState = prev.copy(
@@ -1747,9 +1888,9 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             quizMapAdapter.toJson(currentMap)?.let { repository.saveQuizStatesJson(it) }
             _uiState.update { it.copy(dailyQuizState = nextState, lastQuizAttemptAtMs = nowMs) }
-            repository.creditQuizReward(today, nextState.correctCount, 0.0, timedOutOrWrong = true)
+            repository.creditQuizReward(today, nextState.correctCount, totalQuestions, 0.0, timedOutOrWrong = true)
             _uiState.update {
-                it.copy(errorBanner = "২০ সেকেন্ড সময় শেষ! এই সেশনের কুইজ লক হয়ে গেছে।")
+                it.copy(errorBanner = s().quizTimeoutLocked)
             }
         }
     }
@@ -1905,7 +2046,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isLoading = true) }
             when (val res = repository.submitMobileRecharge(RechargeSubmitRequest(operatorName, mobileNumber, amountBdt, driveOfferId))) {
                 is RepoResult.Success -> _uiState.update {
-                    it.copy(isLoading = false, currentUser = res.data, statusBanner = "রিচার্জ/ড্রাইভ রিকোয়েস্ট জমা হয়েছে (১–৩৬ ঘন্টার মধ্যে ম্যানুয়ালি প্রসেস হবে)।")
+                    it.copy(isLoading = false, currentUser = res.data, statusBanner = s().rechargeSubmittedBanner)
                 }
                 is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
             }
@@ -1917,7 +2058,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isLoading = true) }
             when (val res = repository.submitGameTopUp(TopUpSubmitRequest(gameName, packageId, playerUid))) {
                 is RepoResult.Success -> _uiState.update {
-                    it.copy(isLoading = false, currentUser = res.data, statusBanner = "টপ-আপ রিকোয়েস্ট জমা হয়েছে (১–৩৬ ঘন্টার মধ্যে ম্যানুয়ালি প্রসেস হবে)।")
+                    it.copy(isLoading = false, currentUser = res.data, statusBanner = s().topUpSubmittedBanner)
                 }
                 is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
             }
@@ -1968,7 +2109,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            statusBanner = "অর্ডার প্লেস হয়েছে (${product.resellPriceBdt.toInt()} BDT ডেবিট হয়েছে)। পাবলিশার ডেলিভারি কনফার্ম করলে ক্যাশব্যাক আনলক হবে।"
+                            statusBanner = "${s().resellOrderPlacedBanner} (${product.resellPriceBdt.toInt()} BDT)"
                         )
                     }
                     refreshSessionData()
@@ -2137,6 +2278,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             AudioPlayerManager.stopAll()
             sfuManager.endCall()
             repository.logout()
+            prefsRepo.setPremiumCustomization("Winterlands", "Obsidian")
+            prefsRepo.setCustomFontStyle("Roboto")
             _uiState.update {
                 it.copy(
                     currentUser = null,
@@ -2151,6 +2294,9 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     incomingP2pCall = null,
                     activePeerLookup = null,
                     pendingUserPostLoginLocationUid = null,
+                    myKycStatus = "NONE",
+                    myKycRequest = null,
+                    uniqueUidCheck = null,
                     statusBanner = "Logged out safely."
                 )
             }
@@ -2163,6 +2309,8 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             AudioPlayerManager.stopAll()
             sfuManager.endCall()
             repository.switchToSavedAccount(entry)
+            prefsRepo.setPremiumCustomization("Winterlands", "Obsidian")
+            prefsRepo.setCustomFontStyle("Roboto")
             _uiState.update {
                 it.copy(
                     adminDashboard = null,
@@ -2173,7 +2321,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                     activeGroupMessages = emptyList(),
                     activeGroupInfo = null,
                     pendingUserPostLoginLocationUid = null,
-                    statusBanner = "অ্যাকাউন্ট সুইচ করা হয়েছে (${entry.name})"
+                    statusBanner = "Switched account (${entry.name})"
                 )
             }
             refreshSessionData()
@@ -2241,7 +2389,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         val me = _uiState.value.currentUser
         val hasPremium = me != null && me.activePlan == PlanTier.PREMIUM && !me.planExpired
         if (!hasPremium && enabled) {
-            _uiState.update { it.copy(errorBanner = "ব্যাকগ্রাউন্ড মিউজিক শুধুমাত্র প্রিমিয়াম প্ল্যানের জন্য।") }
+            _uiState.update { it.copy(errorBanner = s().bgmPremiumOnly) }
             return
         }
         viewModelScope.launch {
@@ -2249,7 +2397,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             val title = track?.title ?: _uiState.value.preferences.selectedBgmTitle
             repository.setBgmSettings(enabled, url, title)
             _uiState.update {
-                it.copy(statusBanner = if (enabled) "ব্যাকগ্রাউন্ড মিউজিক চালু হয়েছে" else "ব্যাকগ্রাউন্ড মিউজিক বন্ধ করা হয়েছে")
+                it.copy(statusBanner = if (enabled) s().bgmEnabledBanner else s().bgmDisabledBanner)
             }
         }
     }
@@ -2258,7 +2406,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         val me = _uiState.value.currentUser
         val hasPremium = me != null && me.activePlan == PlanTier.PREMIUM && !me.planExpired
         if (!hasPremium) {
-            _uiState.update { it.copy(errorBanner = "কলার টিউন শুধুমাত্র প্রিমিয়াম প্ল্যানের জন্য।") }
+            _uiState.update { it.copy(errorBanner = s().callerTunePremiumOnly) }
             return
         }
         viewModelScope.launch {
@@ -2266,7 +2414,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 is RepoResult.Success -> _uiState.update {
                     it.copy(
                         currentUser = res.data,
-                        statusBanner = if (track != null) "কলার টিউন '${track.title}' সেট হয়েছে!" else "কলার টিউন সরানো হয়েছে।"
+                        statusBanner = if (track != null) "${s().callerTuneSetBanner} ${track.title}" else s().callerTuneRemovedBanner
                     )
                 }
                 is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
@@ -3408,7 +3556,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             )
             when (val res = repository.upsertFeedPost(req)) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "ফিড পোস্ট সেভ হয়েছে!") }
+                    _uiState.update { it.copy(statusBanner = s().feedPostSavedBanner) }
                     loadFeedPosts()
                     refreshAdminDashboardNow()
                     _uiState.update { it.copy(adminBusySection = null) }
@@ -3422,7 +3570,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         runAdminSectionAction(
             section = "FEED",
             action = { repository.deleteFeedPost(id) },
-            onSuccessMessage = { "ফিড পোস্ট ডিলিট হয়েছে।" },
+            onSuccessMessage = { s().feedPostDeletedBanner },
             alsoRefreshFeed = true
         )
     }
@@ -3447,7 +3595,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             if (finalUrl.isNullOrBlank()) {
-                _uiState.update { it.copy(adminBusySection = null, errorBanner = "একটি অডিও ফাইল (MP3/M4A) সিলেক্ট করুন।") }
+                _uiState.update { it.copy(adminBusySection = null, errorBanner = s().audioSelectFileError) }
                 return@launch
             }
             val req = AdminUpsertAudioTrackRequest(
@@ -3458,7 +3606,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             )
             when (val res = repository.upsertAudioTrack(req)) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = "অডিও ট্র্যাক সেভ হয়েছে!") }
+                    _uiState.update { it.copy(statusBanner = s().audioTrackSavedBanner) }
                     loadAudioCatalog()
                     refreshAdminDashboardNow()
                     _uiState.update { it.copy(adminBusySection = null) }
@@ -3472,7 +3620,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
         runAdminSectionAction(
             section = "AUDIO",
             action = { repository.deleteAudioTrack(id) },
-            onSuccessMessage = { "অডিও ট্র্যাক ডিলিট হয়েছে।" },
+            onSuccessMessage = { s().audioTrackDeletedBanner },
             alsoRefreshAudio = true
         )
     }
@@ -3482,7 +3630,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(adminBusySection = "WITHDRAW_BANKS", errorBanner = null) }
             when (val res = repository.updateWithdrawBanks(settings)) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(withdrawBanks = res.data, statusBanner = "উইথড্র ব্যাংক সেটিংস আপডেট হয়েছে।") }
+                    _uiState.update { it.copy(withdrawBanks = res.data, statusBanner = s().withdrawBanksUpdatedBanner) }
                     refreshAdminDashboardNow()
                     _uiState.update { it.copy(adminBusySection = null) }
                 }
@@ -3497,7 +3645,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             val cfg = AppUpdatePopupConfig(title.trim(), linkUrl.trim(), latestVersionCode.coerceAtLeast(0))
             when (val res = repository.saveAppUpdatePopup(cfg)) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(appUpdatePopup = res.data, statusBanner = "অ্যাপ আপডেট পপআপ সেভ হয়েছে।") }
+                    _uiState.update { it.copy(appUpdatePopup = res.data, statusBanner = s().appUpdateSavedBanner) }
                     refreshAdminDashboardNow()
                     _uiState.update { it.copy(adminBusySection = null) }
                 }
@@ -3511,11 +3659,430 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(adminBusySection = "APP_UPDATE", errorBanner = null) }
             when (val res = repository.deleteAppUpdatePopup()) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(appUpdatePopup = res.data, showUpdatePopupDialog = false, statusBanner = "অ্যাপ আপডেট পপআপ ডিলিট হয়েছে।") }
+                    _uiState.update { it.copy(appUpdatePopup = res.data, showUpdatePopupDialog = false, statusBanner = s().appUpdateDeletedBanner) }
                     refreshAdminDashboardNow()
                     _uiState.update { it.copy(adminBusySection = null) }
                 }
                 is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
+            }
+        }
+    }
+
+    // --- Winterlands 2026 Actions ---
+
+    fun dismissWinterlandsReceipt() {
+        _uiState.update { it.copy(winterlandsReceiptInfo = null) }
+    }
+
+    fun setAdminSmsSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setAdminSmsSyncEnabled(enabled)
+            _uiState.update {
+                it.copy(
+                    statusBanner = if (enabled) "Admin payment SMS reader enabled on this device." else "Admin payment SMS reader disabled."
+                )
+            }
+        }
+    }
+
+    fun loadLocalPaymentBanks() {
+        viewModelScope.launch {
+            when (val res = repository.getLocalPaymentBanks()) {
+                is RepoResult.Success -> _uiState.update { it.copy(localPaymentBanks = res.data) }
+                is RepoResult.Error -> Unit
+            }
+        }
+    }
+
+    fun verifyLocalPaymentDeposit(trxId: String, amountBdt: Double, purpose: String = "DEPOSIT") {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.verifyLocalPayment(trxId, amountBdt, purpose)) {
+                is RepoResult.Success -> {
+                    val nowFmt = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.ENGLISH).format(java.util.Date())
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            currentUser = res.data.profile,
+                            statusBanner = res.message,
+                            winterlandsReceiptInfo = VerifiedWelcomeInfo(
+                                userName = res.data.profile.name,
+                                uid = res.data.profile.uid,
+                                planName = "$purpose (${res.data.provider})",
+                                purchasedAtFormatted = nowFmt,
+                                planPriceBdt = res.data.creditedBdt,
+                                netPaidBdt = res.data.totalPaidBdt,
+                                expiresAtFormatted = "TrxID: ${res.data.trxId}"
+                            )
+                        )
+                    }
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun loadMyKyc() {
+        viewModelScope.launch {
+            when (val res = repository.getMyKyc()) {
+                is RepoResult.Success -> _uiState.update { it.copy(myKycStatus = res.data.kycStatus, myKycRequest = res.data.request) }
+                is RepoResult.Error -> Unit
+            }
+        }
+    }
+
+    fun uploadWinterlandsMedia(uri: Uri, folder: String, isVideo: Boolean = false, onUploaded: (String) -> Unit) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.uploadUriToR2(uri, folder)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(isLoading = false) }
+                    onUploaded(res.data)
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun submitKyc(docType: String, frontUrl: String, backUrl: String, selfieUrl: String, otpPhone: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.submitKyc(KycSubmitRequest(docType, frontUrl, backUrl, selfieUrl, otpPhone))) {
+                is RepoResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            myKycStatus = "PENDING",
+                            myKycRequest = res.data,
+                            statusBanner = res.message ?: "KYC is waiting for approval, Once Approved you will notified. N:B - please Verify OTP for confirmation"
+                        )
+                    }
+                    refreshSessionData()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun verifyKycOtp(otpCode: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.verifyKycOtp(otpCode)) {
+                is RepoResult.Success -> _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        currentUser = res.data,
+                        myKycStatus = "VERIFIED",
+                        statusBanner = "KYC verified successfully!"
+                    )
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun checkUniqueUid(candidate: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.checkUniqueUid(candidate)) {
+                is RepoResult.Success -> _uiState.update { it.copy(isLoading = false, uniqueUidCheck = res.data) }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun purchaseUniqueUid(newUid: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.purchaseUniqueUid(newUid)) {
+                is RepoResult.Success -> _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        currentUser = res.data,
+                        uniqueUidCheck = null,
+                        statusBanner = "Congratulations! Your new UID is ${res.data.uid}."
+                    )
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun loadFreelanceHub(query: String? = null) {
+        viewModelScope.launch {
+            when (val r = repository.getFreelanceGigs(query)) {
+                is RepoResult.Success -> _uiState.update { it.copy(freelanceGigs = r.data) }
+                is RepoResult.Error -> Unit
+            }
+            when (val r = repository.getMyFreelanceGigs()) {
+                is RepoResult.Success -> _uiState.update { it.copy(myFreelanceGigs = r.data) }
+                is RepoResult.Error -> Unit
+            }
+            when (val r = repository.getMyFreelanceOrders()) {
+                is RepoResult.Success -> _uiState.update { it.copy(myFreelanceOrders = r.data) }
+                is RepoResult.Error -> Unit
+            }
+        }
+    }
+
+    fun createFreelanceGig(title: String, desc: String, category: String, priceBdt: Double, deliveryDays: Int, thumbUrl: String?) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.createFreelanceGig(CreateFreelanceGigRequest(title, desc, category, priceBdt, deliveryDays, thumbUrl))) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(isLoading = false, statusBanner = "Gig published!") }
+                    loadFreelanceHub()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun deleteFreelanceGig(id: String) {
+        viewModelScope.launch {
+            when (val res = repository.deleteFreelanceGig(id)) {
+                is RepoResult.Success -> loadFreelanceHub()
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun orderFreelanceGig(gigId: String, requirements: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.createFreelanceOrder(gigId, requirements)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(isLoading = false, statusBanner = "Order placed! Escrow balance safely locked.") }
+                    loadFreelanceHub()
+                    refreshSessionData()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun deliverFreelanceOrder(orderId: String, note: String) {
+        viewModelScope.launch {
+            when (val res = repository.deliverFreelanceOrder(orderId, note)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(statusBanner = "Order delivered!") }
+                    loadFreelanceHub()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun receiveFreelanceOrder(orderId: String) {
+        viewModelScope.launch {
+            when (val res = repository.receiveFreelanceOrder(orderId)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(currentUser = res.data, statusBanner = "Order received! Escrow released to freelancer.") }
+                    loadFreelanceHub()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun loadCoursesHub(query: String? = null) {
+        viewModelScope.launch {
+            when (val r = repository.getCourses(query)) {
+                is RepoResult.Success -> _uiState.update { it.copy(courses = r.data) }
+                is RepoResult.Error -> Unit
+            }
+            when (val r = repository.getMyCourses()) {
+                is RepoResult.Success -> _uiState.update { it.copy(myCourses = r.data) }
+                is RepoResult.Error -> Unit
+            }
+        }
+    }
+
+    fun createCourse(title: String, desc: String, videoUrl: String, thumbUrl: String?, priceBdt: Double) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.createCourse(CreateCourseRequest(title, desc, videoUrl, thumbUrl, priceBdt))) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(isLoading = false, statusBanner = "Course published!") }
+                    loadCoursesHub()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun purchaseCourse(courseId: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+            when (val res = repository.purchaseCourse(courseId)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(isLoading = false, statusBanner = "Course unlocked!") }
+                    loadCoursesHub()
+                    refreshSessionData()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun deleteCourse(id: String) {
+        viewModelScope.launch {
+            when (val res = repository.deleteCourse(id)) {
+                is RepoResult.Success -> loadCoursesHub()
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminReviewKyc(requestId: String, action: String, otpCode: String?, reason: String?) {
+        viewModelScope.launch {
+            when (val res = repository.reviewAdminKyc(AdminReviewKycRequest(requestId, action, otpCode, reason))) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(statusBanner = res.message ?: "KYC updated.") }
+                    refreshAdminDashboardNow()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminUpsertLocalBank(req: UpsertLocalBankRequest) {
+        viewModelScope.launch {
+            when (val res = repository.upsertLocalPaymentBank(req)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(statusBanner = "Local payment bank saved.") }
+                    refreshAdminDashboardNow()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminDeleteLocalBank(id: String) {
+        viewModelScope.launch {
+            when (val res = repository.deleteLocalPaymentBank(id)) {
+                is RepoResult.Success -> refreshAdminDashboardNow()
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminSaveDailyQuiz(req: AdminUpsertDailyQuizRequest) {
+        viewModelScope.launch {
+            when (val res = repository.upsertAdminDailyQuiz(req)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(statusBanner = "Daily 12-question quiz published!") }
+                    loadTodayQuiz()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminSaveRoastingConfig(
+        campaignId: String,
+        title: String,
+        promptText: String,
+        imageUri: Uri?,
+        existingImageUrl: String,
+        active: Boolean,
+        rewardBdt: Double
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(adminBusySection = "ROASTING", errorBanner = null) }
+            var finalUrl = existingImageUrl.trim()
+            if (imageUri != null) {
+                when (val up = repository.uploadUriToR2(imageUri, "roasting")) {
+                    is RepoResult.Success -> finalUrl = up.data
+                    is RepoResult.Error -> {
+                        _uiState.update { it.copy(adminBusySection = null, errorBanner = up.message) }
+                        return@launch
+                    }
+                }
+            }
+            val req = AdminRoastingConfigRequest(
+                campaignId = campaignId.ifBlank { "rc_default" },
+                title = title.trim(),
+                promptText = promptText.trim(),
+                imageUrl = finalUrl,
+                active = active,
+                rewardBdt = rewardBdt.coerceAtLeast(0.0)
+            )
+            when (val res = repository.upsertAdminRoastingConfig(req)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(adminBusySection = null, statusBanner = "Roasting campaign updated!") }
+                    refreshAdminDashboardNow()
+                    loadRoastingCampaign()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminReviewRoasting(id: String, status: String) {
+        runAdminSectionAction(
+            section = "ROASTING",
+            action = { repository.reviewAdminRoasting(id, status) },
+            onSuccessMessage = { "Roasting submission $status!" }
+        )
+    }
+
+    fun adminUpsertDriveOperator(req: AdminUpsertDriveOperatorRequest) {
+        viewModelScope.launch {
+            when (val res = repository.upsertDriveOperator(req)) {
+                is RepoResult.Success -> refreshAdminDashboardNow()
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminDeleteDriveOperator(id: String) {
+        viewModelScope.launch {
+            when (val res = repository.deleteDriveOperator(id)) {
+                is RepoResult.Success -> refreshAdminDashboardNow()
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminUpsertTopUpGame(req: AdminUpsertTopUpGameRequest) {
+        viewModelScope.launch {
+            when (val res = repository.upsertTopUpGame(req)) {
+                is RepoResult.Success -> refreshAdminDashboardNow()
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminDeleteTopUpGame(id: String) {
+        viewModelScope.launch {
+            when (val res = repository.deleteTopUpGame(id)) {
+                is RepoResult.Success -> refreshAdminDashboardNow()
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminDeleteTeam(idOrName: String) {
+        viewModelScope.launch {
+            when (val res = repository.deleteAdminTeam(idOrName)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(statusBanner = "Team deleted.") }
+                    refreshAdminDashboardNow()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun adminSetCompanyProfit(totalBdt: Double) {
+        viewModelScope.launch {
+            when (val res = repository.setAdminCompanyProfit(totalBdt)) {
+                is RepoResult.Success -> {
+                    _uiState.update { it.copy(statusBanner = "Company profit updated to ৳${String.format(java.util.Locale.US, "%.2f", totalBdt)}.") }
+                    refreshAdminDashboardNow()
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
             }
         }
     }

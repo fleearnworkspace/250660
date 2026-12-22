@@ -5,11 +5,41 @@
  */
 
 const PLAN_CONFIG = {
-  NONE: { price: 0, renew: 0, minWithdraw: 0, maxWithdraw: 0, monthlyLimit: 0, quizHours: 0, adReward: 0, badge: false },
-  BASIC: { price: 300, renew: 50, minWithdraw: 400, maxWithdraw: 3000, monthlyLimit: 4, quizHours: 24, adReward: 0.10, badge: false },
-  STANDARD: { price: 500, renew: 100, minWithdraw: 300, maxWithdraw: 5000, monthlyLimit: 8, quizHours: 12, adReward: 0.15, badge: true },
-  PREMIUM: { price: 1000, renew: 200, minWithdraw: 200, maxWithdraw: 10000, monthlyLimit: null, quizHours: 8, adReward: 0.20, badge: true },
+  NONE: { price: 0, renew: 0, minWithdraw: 0, maxWithdraw: 0, monthlyLimit: 0, quizHours: 24, adReward: 0, adLinks: 0, adStaySec: 0, adCooldownHours: 0, typingLimit: 0, typingReward: 0, badge: false },
+  BASIC: { price: 300, renew: 50, minWithdraw: 400, maxWithdraw: 3000, monthlyLimit: 4, quizHours: 24, adReward: 0.15, adLinks: 5, adStaySec: 90, adCooldownHours: 1, typingLimit: 1, typingReward: 1.00, badge: false },
+  STANDARD: { price: 500, renew: 100, minWithdraw: 300, maxWithdraw: 5000, monthlyLimit: 8, quizHours: 24, adReward: 0.15, adLinks: 5, adStaySec: 90, adCooldownHours: 1, typingLimit: 2, typingReward: 1.50, badge: true },
+  PREMIUM: { price: 1000, renew: 200, minWithdraw: 200, maxWithdraw: 10000, monthlyLimit: null, quizHours: 24, adReward: 0.15, adLinks: 5, adStaySec: 90, adCooldownHours: 1, typingLimit: 3, typingReward: 3.00, badge: true },
 };
+
+async function deleteUserAndPostedServices(env, uid) {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid) return;
+  const statements = [
+    ["DELETE FROM freelance_gigs WHERE seller_uid = ?", [cleanUid]],
+    ["DELETE FROM freelance_orders WHERE (buyer_uid = ? OR seller_uid = ?) AND status != 'COMPLETED'", [cleanUid, cleanUid]],
+    ["DELETE FROM resell_products WHERE publisher_uid = ?", [cleanUid]],
+    ["DELETE FROM micro_jobs WHERE publisher_uid = ?", [cleanUid]],
+    ["DELETE FROM ad_banners WHERE publisher_uid = ?", [cleanUid]],
+    ["DELETE FROM courses WHERE creator_uid = ?", [cleanUid]],
+    ["DELETE FROM feed_posts WHERE author_uid = ?", [cleanUid]],
+    ["DELETE FROM smm_platforms WHERE creator_uid = ?", [cleanUid]],
+    ["DELETE FROM teams WHERE leader_uid = ?", [cleanUid]],
+    ["DELETE FROM discover_groups WHERE creator_uid = ?", [cleanUid]],
+    ["DELETE FROM discover_group_members WHERE uid = ?", [cleanUid]],
+    ["DELETE FROM typing_submissions WHERE uid = ?", [cleanUid]],
+    ["DELETE FROM user_ad_windows WHERE uid = ?", [cleanUid]],
+    ["DELETE FROM kyc_requests WHERE uid = ?", [cleanUid]],
+    ["DELETE FROM user_notifications WHERE uid = ?", [cleanUid]],
+    ["DELETE FROM user_location_history WHERE uid = ?", [cleanUid]],
+    ["UPDATE sessions SET revoked = 1 WHERE uid = ?", [cleanUid]],
+    ["DELETE FROM users WHERE uid = ?", [cleanUid]]
+  ];
+  for (const [sql, params] of statements) {
+    try {
+      await env.DB.prepare(sql).bind(...params).run();
+    } catch (_) {}
+  }
+}
 
 const ALL_ADMIN_FUNCTIONS = [
   "VIEW_USERS", "EDIT_USER_PROFILE", "CHANGE_UID", "CHANGE_BALANCE", "CHANGE_MEMBERSHIP_PLAN",
@@ -26,10 +56,14 @@ const ALL_ADMIN_FUNCTIONS = [
 ];
 
 const DEFAULT_ADMIN_FUNCTIONS = new Set([
-  "VIEW_USERS", "CHANGE_UID", "VIEW_TRANSACTIONS", "APPROVE_MICRO_JOBS", "REJECT_MICRO_JOBS",
-  "APPROVE_JOB_SUBMISSIONS", "MANAGE_ADVERTISEMENTS", "APPROVE_PRODUCTS", "MANAGE_PRODUCT_ORDERS",
-  "PROCESS_RECHARGE", "PROCESS_GAME_TOPUPS", "VIEW_REFERRALS", "VIEW_SUPPORT_TICKETS",
-  "REPLY_SUPPORT_TICKETS", "VIEW_REPORTS", "RESOLVE_REPORTS", "VIEW_FEEDBACK", "VIEW_LIMITED_AUDIT_LOGS"
+  "VIEW_USERS", "EDIT_USER_PROFILE", "CHANGE_UID", "CHANGE_MEMBERSHIP_PLAN",
+  "VIEW_TRANSACTIONS", "APPROVE_DEPOSITS_MANUALLY", "MANAGE_WITHDRAWALS", "MANAGE_WITHDRAW_BANKS",
+  "APPROVE_MICRO_JOBS", "REJECT_MICRO_JOBS", "APPROVE_JOB_SUBMISSIONS", "MANAGE_ADVERTISEMENTS",
+  "APPROVE_PRODUCTS", "MANAGE_PRODUCT_ORDERS", "PROCESS_RECHARGE", "PROCESS_GAME_TOPUPS",
+  "VIEW_REFERRALS", "VIEW_SUPPORT_TICKETS", "REPLY_SUPPORT_TICKETS", "VIEW_REPORTS",
+  "RESOLVE_REPORTS", "VIEW_FEEDBACK", "VIEW_LIMITED_AUDIT_LOGS", "MANAGE_APP_SETTINGS",
+  "MANAGE_MEMBERSHIP_PLANS", "EDIT_CONTENT_MARKETPLACE", "EDIT_SERVICES_AND_RATES",
+  "MANAGE_NOTICES", "CREATE_SMM", "MANAGE_FEED", "MANAGE_AUDIO", "MANAGE_APP_UPDATES"
 ]);
 
 export default {
@@ -145,10 +179,8 @@ export default {
         if (!(await verifyPin(body.pin, actor.pin_salt, actor.pin_hash))) {
           return json({ success: false, message: "Invalid PIN" }, 403);
         }
-        await env.DB.prepare("DELETE FROM users WHERE uid = ?").bind(actor.uid).run();
-        await env.DB.prepare("DELETE FROM user_location_history WHERE uid = ?").bind(actor.uid).run();
-        await env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE uid = ?").bind(actor.uid).run();
-        return json({ success: true, message: "Account deleted" });
+        await deleteUserAndPostedServices(env, actor.uid);
+        return json({ success: true, message: "Account and all posted services deleted" });
       }
 
       // --- User Home, Profile, 2FA, Plans & Wallet ---
@@ -179,19 +211,56 @@ export default {
 
       if (method === "GET" && path === "/api/v1/referrals") return await handleGetReferrals(actor, env);
       if (method === "POST" && path === "/api/v1/targets/claim") return await handleClaimTarget(actor, url, env);
+      if (method === "POST" && path === "/api/v1/streak/claim") return await handleClaimStreak(actor, env);
       if (method === "GET" && path === "/api/v1/notices") return await handleGetNotices(env);
       if (method === "GET" && path === "/api/v1/leaderboard") return await handleLeaderboard(url, env);
       if (method === "POST" && path === "/api/v1/teams/create") return await handleCreateTeam(actor, request, env);
       if (method === "POST" && path === "/api/v1/teams/join") return await handleJoinTeam(actor, request, env);
       if (method === "GET" && path === "/api/v1/teams/mine") return await handleMyTeamMembers(actor, env);
       if (method === "POST" && path === "/api/v1/jobs/typing") return await handleSubmitTyping(actor, request, env);
+      if (method === "GET" && path === "/api/v1/ads/status") return await handleGetAdStatus(actor, env);
+      if (method === "POST" && path === "/api/v1/ads/start") return await handleStartAdLink(actor, env);
       if (method === "POST" && path === "/api/v1/ads/view-reward") return await handleAdViewReward(actor, env);
       if (method === "POST" && path === "/api/v1/ads/impression") return await handleRecordAdImpression(url, env);
       if (method === "GET" && path === "/api/v1/smm/platforms") return await handleGetSmmPlatforms(env);
       if (method === "POST" && path === "/api/v1/smm/claim-email") return await handleClaimSmmEmail(actor, url, env);
       if (method === "GET" && path === "/api/v1/smm/my-emails") return await handleMyClaimedSmmEmails(actor, env);
       if (method === "POST" && path === "/api/v1/smm/submit") return await handleSubmitSmm(actor, request, env);
+      if (method === "GET" && path === "/api/v1/quiz/today") return await handleGetTodayQuiz(actor, env);
       if (method === "POST" && path === "/api/v1/quiz/claim") return await handleClaimQuiz(actor, request, env);
+      if (method === "GET" && path === "/api/v1/roasting/current") return await handleGetCurrentRoasting(actor, env);
+      if (method === "POST" && path === "/api/v1/roasting/submit") return await handleSubmitRoasting(actor, request, env);
+
+      // --- KYC, Unique UID & Local Automated Payments ---
+      if (method === "GET" && path === "/api/v1/kyc/me") return await handleGetMyKyc(actor, env);
+      if (method === "POST" && path === "/api/v1/kyc/submit") return await handleSubmitKyc(actor, request, env);
+      if (method === "POST" && path === "/api/v1/kyc/verify-otp") return await handleVerifyKycOtp(actor, request, env);
+
+      if (method === "GET" && path === "/api/v1/uid/check") return await handleCheckUniqueUid(url, env);
+      if (method === "POST" && path === "/api/v1/uid/purchase") return await handlePurchaseUniqueUid(actor, request, env);
+
+      if (method === "GET" && path === "/api/v1/payments/local-banks") return await handleGetLocalPaymentBanks(env);
+      if (method === "POST" && path === "/api/v1/payments/local/verify") return await handleVerifyLocalPayment(actor, request, env);
+
+      // --- Freelancing Gigs, Escrow Orders & Courses ---
+      if (method === "GET" && path === "/api/v1/freelance/gigs") return await handleGetFreelanceGigs(url, env);
+      if (method === "GET" && path === "/api/v1/freelance/gigs/mine") return await handleGetMyFreelanceGigs(actor, env);
+      if (method === "POST" && path === "/api/v1/freelance/gigs") return await handleCreateFreelanceGig(actor, request, env);
+      if (method === "DELETE" && path.startsWith("/api/v1/freelance/gigs/")) return await handleDeleteFreelanceGig(actor, path.split("/").pop(), env);
+      if (method === "POST" && path === "/api/v1/freelance/orders") return await handleCreateFreelanceOrder(actor, request, env);
+      if (method === "GET" && path === "/api/v1/freelance/orders/mine") return await handleGetMyFreelanceOrders(actor, env);
+      if (method === "POST" && path === "/api/v1/freelance/orders/deliver") return await handleDeliverFreelanceOrder(actor, request, env);
+      if (method === "POST" && path === "/api/v1/freelance/orders/receive") return await handleReceiveFreelanceOrder(actor, request, env);
+
+      if (method === "GET" && path === "/api/v1/courses") return await handleGetCourses(actor, url, env);
+      if (method === "GET" && path === "/api/v1/courses/mine") return await handleGetMyCourses(actor, env);
+      if (method === "POST" && path === "/api/v1/courses") return await handleCreateCourse(actor, request, env);
+      if (method === "DELETE" && path.startsWith("/api/v1/courses/")) return await handleDeleteCourse(actor, path.split("/").pop(), env);
+      if (method === "POST" && path === "/api/v1/courses/purchase") return await handlePurchaseCourse(actor, request, env);
+
+      // --- Drive Operators & Top-Up Games ---
+      if (method === "GET" && path === "/api/v1/telecom/operators") return await handleGetDriveOperators(env);
+      if (method === "GET" && path === "/api/v1/gaming/games") return await handleGetTopUpGames(env);
 
       // --- Marketplace, Recharge, TopUp, Reselling, Support ---
       if (method === "GET" && path === "/api/v1/jobs/feed") return await handleJobFeed(url, env);
@@ -341,7 +410,8 @@ async function ensureAllTables(env) {
       `CREATE TABLE IF NOT EXISTS sessions (token_id TEXT PRIMARY KEY, uid TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS user_location_history (id TEXT PRIMARY KEY, uid TEXT NOT NULL, latitude REAL NOT NULL, longitude REAL NOT NULL, location_address TEXT NOT NULL DEFAULT '', event_type TEXT NOT NULL DEFAULT 'LIVE', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
       `CREATE INDEX IF NOT EXISTS idx_user_location_history_uid_time ON user_location_history (uid, created_at_ms DESC)`,
-      `CREATE TABLE IF NOT EXISTS transactions (id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, amount_bdt REAL NOT NULL, is_credit INTEGER NOT NULL, fee_bdt REAL NOT NULL DEFAULT 0.0, status TEXT NOT NULL DEFAULT 'COMPLETED', created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS transactions (id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, title TEXT NOT NULL, amount_bdt REAL NOT NULL, is_credit INTEGER NOT NULL, fee_bdt REAL NOT NULL DEFAULT 0.0, status TEXT NOT NULL DEFAULT 'COMPLETED', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0, ref_id TEXT)`,
+      `CREATE INDEX IF NOT EXISTS idx_transactions_uid_time ON transactions (uid, created_at_ms DESC)`,
       `CREATE TABLE IF NOT EXISTS pending_deposits (transaction_ref TEXT PRIMARY KEY, uid TEXT NOT NULL, amount_bdt REAL NOT NULL, nagorik_txn_id TEXT, status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS withdrawals (id TEXT PRIMARY KEY, uid TEXT NOT NULL, method TEXT NOT NULL, wallet_number TEXT NOT NULL, bank_details_json TEXT, gross_amount_bdt REAL NOT NULL, charge_bdt REAL NOT NULL, net_payable_bdt REAL NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', created_at_iso TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS micro_jobs (id TEXT PRIMARY KEY, publisher_uid TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL, category_id TEXT NOT NULL, category_name TEXT NOT NULL, thumbnails_json TEXT NOT NULL DEFAULT '[]', proof_fields_json TEXT NOT NULL DEFAULT '[]', price_per_slot_bdt REAL NOT NULL, total_slots INTEGER NOT NULL, remaining_slots INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', region_type TEXT NOT NULL DEFAULT 'LOCAL', created_at_ms INTEGER NOT NULL DEFAULT 0)`,
@@ -371,7 +441,7 @@ async function ensureAllTables(env) {
       `CREATE TABLE IF NOT EXISTS user_notifications (id TEXT PRIMARY KEY, uid TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'GENERAL', ref_id TEXT, is_read INTEGER NOT NULL DEFAULT 0, created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
       `CREATE TABLE IF NOT EXISTS audio_tracks (id TEXT PRIMARY KEY, title TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'BOTH', audio_url TEXT NOT NULL, uploaded_by TEXT NOT NULL DEFAULT '', created_at_iso TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS audit_logs (id TEXT PRIMARY KEY, actor_uid TEXT NOT NULL, actor_role TEXT NOT NULL, action TEXT NOT NULL, target_uid TEXT, reason TEXT NOT NULL, created_at_iso TEXT NOT NULL)`,
-      `CREATE TABLE IF NOT EXISTS promo_codes (id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, discount_bdt REAL NOT NULL DEFAULT 0.0, active INTEGER NOT NULL DEFAULT 1, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS promo_codes (id TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, discount_bdt REAL NOT NULL DEFAULT 0.0, promo_type TEXT NOT NULL DEFAULT 'PERMANENT', max_uses INTEGER NOT NULL DEFAULT 0, used_count INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at_iso TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS marketplace_categories (id TEXT PRIMARY KEY, target_type TEXT NOT NULL, name TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS smm_email_inventory (id TEXT PRIMARY KEY, platform_id TEXT NOT NULL, email_text TEXT NOT NULL, claimed_by_uid TEXT, claimed_at_iso TEXT)`,
       `CREATE TABLE IF NOT EXISTS publisher_chats (id TEXT PRIMARY KEY, context_id TEXT NOT NULL DEFAULT '', buyer_uid TEXT NOT NULL, publisher_uid TEXT NOT NULL, sender_uid TEXT NOT NULL, sender_name TEXT NOT NULL DEFAULT '', message_type TEXT NOT NULL DEFAULT 'TEXT', content TEXT NOT NULL, voice_duration_sec INTEGER NOT NULL DEFAULT 0, created_at_iso TEXT NOT NULL)`,
@@ -384,7 +454,7 @@ async function ensureAllTables(env) {
       `CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS website_cms (id TEXT PRIMARY KEY, cms_json TEXT NOT NULL DEFAULT '{}', apk_releases_json TEXT NOT NULL DEFAULT '[]', honorable_persons_json TEXT NOT NULL DEFAULT '[]', gallery_posts_json TEXT NOT NULL DEFAULT '[]', updated_at_iso TEXT NOT NULL DEFAULT '')`,
       `INSERT OR IGNORE INTO website_cms (id, cms_json, apk_releases_json, honorable_persons_json, gallery_posts_json, updated_at_iso) VALUES ('main', '{}', '[]', '[]', '[]', '2026-11-30 00:00')`,
-      `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('company_config', '{"companyName":"Fleearn Bangladesh Ltd.","email":"hello.fleearn@yahoo.com","address":"Chittagong, Bangladesh","website":"www.fleearn.site"}')`,
+      `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('company_config', '{"companyName":"","email":"hello.fleearn@yahoo.com","address":"","website":"www.fleearn.site"}')`,
       `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('rates_config', '{"sendMoneyFeeBdt":10.0,"jobPostFeeRate":0.10,"teamCreateFeeBdt":1500.0,"productPostFeeBdt":25.0,"typingJobRewardBdt":0.50,"typingJobTitle":"","adViewRewardBdt":0.10,"referralGen1Bdt":100.0,"referralGen2Bdt":30.0,"referralGen3Bdt":20.0,"courseEnabled":true,"p2pEnabled":true,"maintenanceMode":false,"maintenanceTitle":"","adViewLinks":[]}')`,
       `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('company_profit', '{"totalCompanyProfitBdt":0.0,"withdrawChargesBdt":0.0,"sendMoneyFeesBdt":0.0,"jobPostFeesBdt":0.0,"teamCreationFeesBdt":0.0,"productPostFeesBdt":0.0,"adRevenueBdt":0.0,"expiredTargetProfitBdt":0.0}')`,
       `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('withdraw_banks', '{"bkashEnabled":true,"nagadEnabled":true,"redotpayEnabled":true,"swiftEnabled":true}')`,
@@ -396,11 +466,40 @@ async function ensureAllTables(env) {
       `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_elec', 'PRODUCT', 'Electronics')`,
       `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_fash', 'PRODUCT', 'Fashion')`,
       `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_gadg', 'PRODUCT', 'Gadgets')`,
-      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_life', 'PRODUCT', 'Lifestyle')`
+      `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_life', 'PRODUCT', 'Lifestyle')`,
+      `CREATE TABLE IF NOT EXISTS kyc_requests (id TEXT PRIMARY KEY, uid TEXT NOT NULL, doc_type TEXT NOT NULL, front_photo_url TEXT NOT NULL, back_photo_url TEXT NOT NULL, selfie_photo_url TEXT NOT NULL, otp_phone TEXT NOT NULL, admin_otp_code TEXT, status TEXT NOT NULL DEFAULT 'PENDING', rejection_reason TEXT, fee_bdt REAL NOT NULL DEFAULT 10.0, fee_tx_ref TEXT, created_at_iso TEXT NOT NULL, updated_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS local_payment_banks (id TEXT PRIMARY KEY, name TEXT NOT NULL, provider_key TEXT NOT NULL, account_number TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '', logo_url TEXT, card_color_hex TEXT NOT NULL DEFAULT '#E2136E', button_color_hex TEXT NOT NULL DEFAULT '#E2136E', active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS sms_payment_logs (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sender TEXT NOT NULL, trx_id TEXT UNIQUE NOT NULL, amount_bdt REAL NOT NULL, raw_timestamp_ms INTEGER NOT NULL DEFAULT 0, ingested_by_uid TEXT NOT NULL DEFAULT '', consumed INTEGER NOT NULL DEFAULT 0, matched_uid TEXT, matched_ref TEXT, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS freelance_gigs (id TEXT PRIMARY KEY, seller_uid TEXT NOT NULL, seller_name TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'General', price_bdt REAL NOT NULL, delivery_days INTEGER NOT NULL DEFAULT 3, thumbnail_url TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS freelance_orders (id TEXT PRIMARY KEY, gig_id TEXT NOT NULL, gig_title TEXT NOT NULL, buyer_uid TEXT NOT NULL, buyer_name TEXT NOT NULL DEFAULT '', seller_uid TEXT NOT NULL, seller_name TEXT NOT NULL DEFAULT '', requirements_note TEXT NOT NULL DEFAULT '', delivery_note TEXT NOT NULL DEFAULT '', escrow_amount_bdt REAL NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', created_at_iso TEXT NOT NULL, updated_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS courses (id TEXT PRIMARY KEY, creator_uid TEXT NOT NULL, creator_name TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL, video_url TEXT NOT NULL, thumbnail_url TEXT, creator_price_bdt REAL NOT NULL, buyer_price_bdt REAL NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS course_purchases (id TEXT PRIMARY KEY, course_id TEXT NOT NULL, buyer_uid TEXT NOT NULL, creator_uid TEXT NOT NULL, creator_payout_bdt REAL NOT NULL, platform_fee_bdt REAL NOT NULL, paid_total_bdt REAL NOT NULL, created_at_iso TEXT NOT NULL, UNIQUE (course_id, buyer_uid))`,
+      `CREATE TABLE IF NOT EXISTS daily_quizzes (date_key TEXT PRIMARY KEY, questions_json TEXT NOT NULL DEFAULT '[]', reward_bdt REAL NOT NULL DEFAULT 4.0, updated_by_uid TEXT NOT NULL DEFAULT '', updated_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS user_ad_windows (uid TEXT PRIMARY KEY, cycle_start_ms INTEGER NOT NULL DEFAULT 0, completed_count INTEGER NOT NULL DEFAULT 0, last_link_start_ms INTEGER NOT NULL DEFAULT 0, cooldown_until_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS drive_operators (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, active INTEGER NOT NULL DEFAULT 1)`,
+      `CREATE TABLE IF NOT EXISTS topup_games (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, unit_label TEXT NOT NULL DEFAULT 'Diamonds', active INTEGER NOT NULL DEFAULT 1)`,
+      `CREATE TABLE IF NOT EXISTS uid_migrations (id TEXT PRIMARY KEY, old_uid TEXT NOT NULL, new_uid TEXT NOT NULL, fee_bdt REAL NOT NULL DEFAULT 0.0, payment_ref TEXT, created_at_iso TEXT NOT NULL)`,
+      `INSERT OR IGNORE INTO drive_operators (id, name, active) VALUES ('op_gp', 'Grameenphone', 1)`,
+      `INSERT OR IGNORE INTO drive_operators (id, name, active) VALUES ('op_robi', 'Robi', 1)`,
+      `INSERT OR IGNORE INTO drive_operators (id, name, active) VALUES ('op_bl', 'Banglalink', 1)`,
+      `INSERT OR IGNORE INTO drive_operators (id, name, active) VALUES ('op_airtel', 'Airtel', 1)`,
+      `INSERT OR IGNORE INTO drive_operators (id, name, active) VALUES ('op_teletalk', 'Teletalk', 1)`,
+      `INSERT OR IGNORE INTO topup_games (id, name, unit_label, active) VALUES ('game_ff', 'Free Fire', 'Diamonds', 1)`,
+      `INSERT OR IGNORE INTO topup_games (id, name, unit_label, active) VALUES ('game_pubg', 'PUBG Mobile', 'UC', 1)`,
+      `INSERT OR IGNORE INTO topup_games (id, name, unit_label, active) VALUES ('game_bs', 'Bloodstrike', 'Gold', 1)`,
+      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_bkash', 'bKash Personal', 'BKASH', '01700000000', 'Send Money to this bKash number, then enter your TrxID below.', NULL, '#E2136E', '#E2136E', 1, 1)`,
+      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_nagad', 'Nagad Personal', 'NAGAD', '01800000000', 'Send Money to this Nagad number, then enter your TrxID below.', NULL, '#F7941D', '#EC1C24', 1, 2)`,
+      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_rocket', 'Rocket Personal', 'ROCKET', '017000000009', 'Send Money to this Rocket number, then enter your TrxID below.', NULL, '#8C3494', '#8C3494', 1, 3)`,
+      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_upay', 'Upay Personal', 'UPAY', '01900000000', 'Send Money to this Upay number, then enter your TrxID below.', NULL, '#0072BC', '#FDB813', 1, 4)`,
+      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_cellfin', 'Cellfin / Islami Bank', 'CELLFIN', '2050000000000', 'Transfer via Cellfin or Islami Bank, then enter your TrxID below.', NULL, '#008C45', '#008C45', 1, 5)`,
+      `CREATE TABLE IF NOT EXISTS roasting_submissions (id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL DEFAULT 'rc_default', uid TEXT NOT NULL, comment_text TEXT NOT NULL, reward_bdt REAL NOT NULL DEFAULT 1.0, status TEXT NOT NULL DEFAULT 'PENDING', date_key TEXT NOT NULL DEFAULT '', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE INDEX IF NOT EXISTS idx_roasting_uid_time ON roasting_submissions (uid, created_at_ms DESC)`,
+      `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('roasting_campaign', '{"campaignId":"rc_default","title":"Daily Roasting Campaign","promptText":"Share your honest review or creative roast on today\\u0027s featured photo!","imageUrl":"","active":true,"rewardBdt":1.0,"updatedAtIso":"2026-12-21 00:00"}')`
     ];
 
     await env.DB.batch(createStatements.map(sql => env.DB.prepare(sql)));
     await ensureUsersTableColumns(env);
+    await ensureWinterlands2026Migrations(env);
     schemaInitialized = true;
   } catch (_e) {}
 }
@@ -498,12 +597,15 @@ async function handleBootstrapSuperAdmin(request, env) {
 
 async function handleLogin(request, env) {
   const b = await readJson(request);
-  const { uid, pin, mfaCode } = b;
-  if (!uid || !pin) return json({ success: false, message: "UID and PIN are required" }, 400);
+  const identifier = String(b.uid || b.identifier || "").trim();
+  const { pin, mfaCode } = b;
+  if (!identifier || !pin) return json({ success: false, message: "UID, Email, or Mobile and PIN are required" }, 400);
 
-  let user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(uid).first();
+  let user = await env.DB.prepare(
+    "SELECT * FROM users WHERE uid = ? OR mobile = ? OR (TRIM(email) != '' AND LOWER(email) = LOWER(?)) LIMIT 1"
+  ).bind(identifier, identifier, identifier).first();
 
-  if (!user && uid === "2506602591" && pin.length === 6) {
+  if (!user && identifier === "2506602591" && pin.length === 6) {
     const salt = crypto.randomUUID();
     const hash = await hashPin(pin, salt);
     const pinEnc = await encryptPin(pin, env);
@@ -521,13 +623,13 @@ async function handleLogin(request, env) {
     } catch (_e) {}
   }
 
-  if (!user) return json({ success: false, message: "Invalid UID or PIN" }, 401);
+  if (!user) return json({ success: false, message: "Invalid credentials or PIN" }, 401);
   const statusUpper = normalizeEnum(user.account_status, ["ACTIVE", "DEACTIVATED", "SUSPENDED", "BANNED"], "ACTIVE");
   if (statusUpper === "BANNED") return json({ success: false, message: "Account is banned" }, 403);
   if (statusUpper === "SUSPENDED") return json({ success: false, message: "Account is suspended" }, 403);
 
   const ok = await verifyPin(pin, user.pin_salt, user.pin_hash);
-  if (!ok) return json({ success: false, message: "Invalid UID or PIN" }, 401);
+  if (!ok) return json({ success: false, message: "Invalid credentials or PIN" }, 401);
 
   const roleUpper = normalizeEnum(user.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
   if (["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(roleUpper)) {
@@ -548,7 +650,7 @@ async function handleLogin(request, env) {
   if (!["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(roleUpper)) {
     const rates = await getSettingJson(env, "rates_config", {});
     if (rates && rates.maintenanceMode) {
-      const mTitle = String(rates.maintenanceTitle || "").trim() || "অ্যাপটি এখন মেইনটেন্যান্স মোডে রয়েছে";
+      const mTitle = String(rates.maintenanceTitle || "").trim() || "App is currently in maintenance mode";
       return json({ success: false, message: `MAINTENANCE_MODE:${mTitle}` }, 503);
     }
   }
@@ -557,12 +659,21 @@ async function handleLogin(request, env) {
   if (roleUpper === "PUBLISHER" && !hasValidCoords) {
     return json({
       success: false,
-      message: "PUBLISHER_LOCATION_REQUIRED:পাবলিশার অ্যাকাউন্টে লগইন করতে লোকেশন পারমিশন এবং ফোনের লোকেশন (GPS) অন করা বাধ্যতামূলক।"
+      message: "PUBLISHER_LOCATION_REQUIRED:Location permission and GPS are mandatory to sign in as a Publisher."
+    }, 400);
+  }
+  if (roleUpper === "USER" && !safeBool(user.first_login_location_done) && !hasValidCoords) {
+    return json({
+      success: false,
+      message: "USER_FIRST_LOGIN_LOCATION_REQUIRED:Please allow location access once for your first login verification."
     }, 400);
   }
 
   if (hasValidCoords) {
     await saveUserLocationPoint(env, user.uid, Number(b.latitude), Number(b.longitude), b.locationAddress || b.address || "", "LOGIN");
+    if (!safeBool(user.first_login_location_done)) {
+      await env.DB.prepare("UPDATE users SET first_login_location_done = 1 WHERE uid = ?").bind(user.uid).run();
+    }
     user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(user.uid).first() || user;
   }
 
@@ -599,6 +710,15 @@ async function ensureUsersTableColumns(env) {
     "ALTER TABLE users ADD COLUMN longitude REAL",
     "ALTER TABLE users ADD COLUMN location_address TEXT",
     "ALTER TABLE users ADD COLUMN location_updated_at_iso TEXT",
+    "ALTER TABLE users ADD COLUMN locked_escrow_bdt REAL NOT NULL DEFAULT 0.0",
+    "ALTER TABLE users ADD COLUMN kyc_status TEXT NOT NULL DEFAULT 'NONE'",
+    "ALTER TABLE users ADD COLUMN first_login_location_done INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN last_streak_claim_day TEXT",
+    "ALTER TABLE users ADD COLUMN streak_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN streak_forfeited_days INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN biometric_login_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE smm_platforms ADD COLUMN logo_url TEXT",
+    "ALTER TABLE smm_platforms ADD COLUMN daily_limit_per_user INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE withdrawals ADD COLUMN bank_details_json TEXT",
     "ALTER TABLE pending_deposits ADD COLUMN nagorik_txn_id TEXT",
     "ALTER TABLE ad_banners ADD COLUMN target_url TEXT",
@@ -643,6 +763,13 @@ async function ensureUsersTableColumns(env) {
     "ALTER TABLE website_cms ADD COLUMN honorable_persons_json TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE website_cms ADD COLUMN gallery_posts_json TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE website_cms ADD COLUMN updated_at_iso TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE transactions ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE transactions ADD COLUMN ref_id TEXT",
+    "ALTER TABLE promo_codes ADD COLUMN promo_type TEXT NOT NULL DEFAULT 'PERMANENT'",
+    "ALTER TABLE promo_codes ADD COLUMN max_uses INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE promo_codes ADD COLUMN used_count INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE roasting_submissions ADD COLUMN campaign_id TEXT NOT NULL DEFAULT 'rc_default'",
+    "ALTER TABLE roasting_submissions ADD COLUMN date_key TEXT NOT NULL DEFAULT ''",
     "UPDATE users SET account_status = UPPER(account_status) WHERE account_status IS NOT NULL AND account_status != UPPER(account_status)",
     "UPDATE users SET role = UPPER(role) WHERE role IS NOT NULL AND role != UPPER(role)",
     "UPDATE users SET active_plan = UPPER(active_plan) WHERE active_plan IS NOT NULL AND active_plan != UPPER(active_plan)",
@@ -651,6 +778,77 @@ async function ensureUsersTableColumns(env) {
   for (const sql of stmts) {
     try { await env.DB.prepare(sql).run(); } catch (_) {}
   }
+}
+
+async function ensureWinterlands2026Migrations(env) {
+  try {
+    const flag = await safeFirst(env, "SELECT value_json FROM app_settings WHERE key = 'winterlands_2026_profit_reset_done'");
+    if (!flag) {
+      const resetProfit = {
+        totalCompanyProfitBdt: 1500.0,
+        withdrawChargesBdt: 0.0,
+        sendMoneyFeesBdt: 0.0,
+        jobPostFeesBdt: 0.0,
+        teamCreationFeesBdt: 0.0,
+        productPostFeesBdt: 0.0,
+        adRevenueBdt: 0.0,
+        expiredTargetProfitBdt: 0.0,
+        courseFeesBdt: 0.0,
+        kycFeesBdt: 0.0,
+        customUidFeesBdt: 0.0,
+        localPaymentFeesBdt: 0.0,
+        forfeitedStreakProfitBdt: 0.0
+      };
+      await env.DB.batch([
+        env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('company_profit', ?)").bind(JSON.stringify(resetProfit)),
+        env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('winterlands_2026_profit_reset_done', 'true')")
+      ]);
+    }
+    const v2Flag = await safeFirst(env, "SELECT value_json FROM app_settings WHERE key = 'winterlands_2026_v2_renew200_done'");
+    const rates = await getSettingJson(env, "rates_config", {});
+    let ratesChanged = false;
+    const defaults = {
+      typingJobRewardBdt: 1.50,
+      typingDailyLimit: 2,
+      basicRefGen1: 80.0, basicRefGen2: 30.0, basicRefGen3: 20.0, basicRefGen4: 10.0, basicRefGen5: 5.0,
+      standardRefGen1: 120.0, standardRefGen2: 50.0, standardRefGen3: 30.0, standardRefGen4: 20.0, standardRefGen5: 10.0,
+      premiumRefGen1: 200.0, premiumRefGen2: 100.0, premiumRefGen3: 50.0, premiumRefGen4: 30.0, premiumRefGen5: 15.0,
+      quizRewardBasicBdt: 2.0,
+      quizRewardStandardBdt: 4.0,
+      quizRewardPremiumBdt: 6.0,
+      localPaymentFlatFeeBdt: 5.0,
+      kycFeeBdt: 10.0,
+      customUidFeeBdt: 150.0,
+      premiumRenewPriceBdt: 200.0,
+      instantAiSupportUrl: "https://www.fleearn.site/support"
+    };
+    if (!v2Flag) {
+      rates.typingJobRewardBdt = 1.50;
+      rates.typingDailyLimit = 2;
+      rates.premiumRenewPriceBdt = 200.0;
+      rates.adViewRewardBdt = 0.15;
+      ratesChanged = true;
+      await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('winterlands_2026_v2_renew200_done', 'true')").run();
+    }
+    for (const [k, v] of Object.entries(defaults)) {
+      if (rates[k] === undefined || rates[k] === null) {
+        rates[k] = v;
+        ratesChanged = true;
+      }
+    }
+    if (ratesChanged) {
+      await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('rates_config', ?)").bind(JSON.stringify(rates)).run();
+    }
+    const wb = await getSettingJson(env, "withdraw_banks", {});
+    const wbDefaults = { bkashEnabled: true, nagadEnabled: true, upayEnabled: true, redotpayEnabled: true, binanceEnabled: true, wiseEnabled: true, payoneerEnabled: true, visaCardEnabled: true, swiftEnabled: true };
+    let wbChanged = false;
+    for (const [k, v] of Object.entries(wbDefaults)) {
+      if (wb[k] === undefined) { wb[k] = v; wbChanged = true; }
+    }
+    if (wbChanged) {
+      await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('withdraw_banks', ?)").bind(JSON.stringify(wb)).run();
+    }
+  } catch (_) {}
 }
 
 async function enforcePlanLifecycle(env, user) {
@@ -689,15 +887,23 @@ async function enforcePlanLifecycle(env, user) {
 
 async function handleRegisterUser(request, env) {
   const b = await readJson(request);
-  if (!b.name || !b.mobile || !b.pin || b.pin.length !== 6) {
+  const cleanEmail = String(b.email || "").trim().toLowerCase();
+  const cleanMobile = String(b.mobile || "").trim();
+  if (!b.name || !cleanMobile || !b.pin || b.pin.length !== 6) {
     return json({ success: false, message: "Name, mobile, and 6-digit PIN are required" }, 400);
   }
   await ensureUsersTableColumns(env);
-  const uid = generateUid(1, b.mobile);
+  const uid = generateUid(1, cleanMobile);
 
-  const existing = await env.DB.prepare("SELECT uid FROM users WHERE uid = ? OR mobile = ?").bind(uid, b.mobile).first();
-  if (existing) {
-    return json({ success: false, message: "এই নাম্বার দিয়ে আগে একাউন্ট খোলা আছে, লগইন করুন" }, 400);
+  const existingMob = await env.DB.prepare("SELECT uid FROM users WHERE uid = ? OR mobile = ?").bind(uid, cleanMobile).first();
+  if (existingMob) {
+    return json({ success: false, message: "An account with this mobile number already exists. Please sign in." }, 400);
+  }
+  if (cleanEmail) {
+    const existingEmail = await env.DB.prepare("SELECT uid FROM users WHERE LOWER(email) = ?").bind(cleanEmail).first();
+    if (existingEmail) {
+      return json({ success: false, message: "An account with this email address already exists. Please sign in." }, 400);
+    }
   }
 
   const seq = await nextSerial(env);
@@ -709,11 +915,11 @@ async function handleRegisterUser(request, env) {
     INSERT INTO users (uid, serial_number, role, name, father_name, profile_photo_url, mobile, address,
       email, gender, age, country, nid_or_birth_reg, referral_code_used, team_name,
       active_plan, account_status, granted_permissions_json,
-      pin_salt, pin_hash, pin_enc, mfa_enabled, totp_secret, totp_linked, created_at_iso)
-    VALUES (?, ?, 'USER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', 'ACTIVE', '[]', ?, ?, ?, ?, ?, ?, ?)
+      pin_salt, pin_hash, pin_enc, mfa_enabled, totp_secret, totp_linked, first_login_location_done, created_at_iso)
+    VALUES (?, ?, 'USER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', 'ACTIVE', '[]', ?, ?, ?, ?, ?, ?, 0, ?)
   `).bind(
-    uid, seq, b.name, b.fatherName || "", b.profilePhotoUrl || null, b.mobile, b.address || "",
-    b.email || "", b.gender || "Other", safeInt(b.age, 18), b.country || "Bangladesh",
+    uid, seq, b.name, "", b.profilePhotoUrl || null, cleanMobile, b.address || "",
+    cleanEmail, b.gender || "Other", safeInt(b.age, 18), b.country || "Bangladesh",
     b.nidOrBirthReg || null, cleanRef, b.teamName || null,
     salt, hash, pinEnc, b.mfaEnabled ? 1 : 0, b.mfaSecretBase32 || null, b.mfaEnabled ? 1 : 0, nowIso()
   ).run();
@@ -722,21 +928,29 @@ async function handleRegisterUser(request, env) {
 
 async function handleRegisterPublisher(request, env) {
   const b = await readJson(request);
-  if (!b.name || !b.mobile || !b.pin || b.pin.length !== 6) {
+  const cleanEmail = String(b.email || "").trim().toLowerCase();
+  const cleanMobile = String(b.mobile || "").trim();
+  if (!b.name || !cleanMobile || !b.pin || b.pin.length !== 6) {
     return json({ success: false, message: "Name, mobile, and 6-digit PIN are required" }, 400);
   }
   if (!hasValidLocationCoords(b.latitude, b.longitude)) {
     return json({
       success: false,
-      message: "PUBLISHER_LOCATION_REQUIRED:পাবলিশার অ্যাকাউন্ট খুলতে লোকেশন পারমিশন এবং ফোনের লোকেশন (GPS) অন করা বাধ্যতামূলক।"
+      message: "PUBLISHER_LOCATION_REQUIRED:Location permission and GPS are mandatory to register a Publisher account."
     }, 400);
   }
   await ensureUsersTableColumns(env);
-  const uid = generateUid(1, b.mobile);
+  const uid = generateUid(1, cleanMobile);
 
-  const existing = await env.DB.prepare("SELECT uid FROM users WHERE uid = ? OR mobile = ?").bind(uid, b.mobile).first();
+  const existing = await env.DB.prepare("SELECT uid FROM users WHERE uid = ? OR mobile = ?").bind(uid, cleanMobile).first();
   if (existing) {
-    return json({ success: false, message: "এই নাম্বার দিয়ে আগে একাউন্ট খোলা আছে, লগইন করুন" }, 400);
+    return json({ success: false, message: "An account with this mobile number already exists. Please sign in." }, 400);
+  }
+  if (cleanEmail) {
+    const existingEmail = await env.DB.prepare("SELECT uid FROM users WHERE LOWER(email) = ?").bind(cleanEmail).first();
+    if (existingEmail) {
+      return json({ success: false, message: "An account with this email address already exists. Please sign in." }, 400);
+    }
   }
 
   const seq = await nextSerial(env);
@@ -747,10 +961,10 @@ async function handleRegisterPublisher(request, env) {
     INSERT INTO users (uid, serial_number, role, name, profile_photo_url, mobile, address, email,
       gender, age, country, nid_or_birth_reg, organization_name, organization_email_or_web, organization_photo_url,
       active_plan, account_status, granted_permissions_json,
-      pin_salt, pin_hash, pin_enc, mfa_enabled, totp_secret, totp_linked, created_at_iso)
-    VALUES (?, ?, 'PUBLISHER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', 'ACTIVE', '[]', ?, ?, ?, ?, ?, ?, ?)
+      pin_salt, pin_hash, pin_enc, mfa_enabled, totp_secret, totp_linked, first_login_location_done, created_at_iso)
+    VALUES (?, ?, 'PUBLISHER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NONE', 'ACTIVE', '[]', ?, ?, ?, ?, ?, ?, 1, ?)
   `).bind(
-    uid, seq, b.name, b.profilePhotoUrl || null, b.mobile, b.address || "", b.email || "",
+    uid, seq, b.name, b.profilePhotoUrl || null, cleanMobile, b.address || "", cleanEmail,
     b.gender || "Other", safeInt(b.age, 18), b.country || "Bangladesh", b.nidOrBirthReg || null,
     b.organizationName || "", b.organizationEmailOrWeb || "", b.organizationPhotoUrl || null,
     salt, hash, pinEnc, b.mfaEnabled ? 1 : 0, b.mfaSecretBase32 || null, b.mfaEnabled ? 1 : 0, nowIso()
@@ -862,8 +1076,12 @@ async function handleHomeFeed(actor, env) {
 
   const companyConfig = await getSettingJson(env, "company_config", {});
   const ratesConfig = await getSettingJson(env, "rates_config", {});
-  const withdrawBanks = await getSettingJson(env, "withdraw_banks", { bkashEnabled: true, nagadEnabled: true, redotpayEnabled: true, swiftEnabled: true });
+  const withdrawBanks = await getSettingJson(env, "withdraw_banks", {
+    bkashEnabled: true, nagadEnabled: true, upayEnabled: true, redotpayEnabled: true,
+    binanceEnabled: true, wiseEnabled: true, payoneerEnabled: true, visaCardEnabled: true, swiftEnabled: true
+  });
   const appUpdatePopup = await getSettingJson(env, "app_update_popup", { title: "", linkUrl: "", latestVersionCode: 0 });
+  const localPaymentBanks = await safeSelect(env, "SELECT * FROM local_payment_banks WHERE active = 1 ORDER BY sort_order ASC, name ASC");
 
   return json({
     success: true,
@@ -873,15 +1091,16 @@ async function handleHomeFeed(actor, env) {
         id: r.id, imageUrl: r.image_url, title: r.title, targetUrl: r.target_url || null
       })),
       targetProgress: {
-        dailyRefs, dailyTarget: 5, dailyClaimed,
-        weeklyRefs, weeklyTarget: 20, weeklyClaimed,
-        monthlyRefs, monthlyTarget: 50, monthlyClaimed,
-        yearlyRefs, yearlyTarget: 500, yearlyClaimed,
-        streakDays: yearlyRefs, streakTarget: 500, streakClaimed: yearlyClaimed
+        dailyRefs, dailyTarget: 4, dailyClaimed,
+        weeklyRefs, weeklyTarget: 15, weeklyClaimed,
+        monthlyRefs, monthlyTarget: 30, monthlyClaimed,
+        yearlyRefs, yearlyTarget: 150, yearlyClaimed,
+        streakDays: safeInt(freshActor.streak_count, 0), streakTarget: 1000, streakClaimed: false
       },
       lastQuizAttemptAtMs: safeInt(lastQuizRow?.last_ms, 0),
       unreadNotificationCount: safeInt(unreadNotifRow?.cnt, 0),
       withdrawBanks,
+      localPaymentBanks: localPaymentBanks.map(mapLocalBank),
       appUpdatePopup,
       companyConfig,
       ratesConfig
@@ -973,6 +1192,7 @@ async function handleUpdateLocation(actor, request, env) {
     return json({ success: false, message: "Invalid location coordinates" }, 400);
   }
   await saveUserLocationPoint(env, actor.uid, Number(b.latitude), Number(b.longitude), b.address || "", b.eventType || "LIVE");
+  await env.DB.prepare("UPDATE users SET first_login_location_done = 1 WHERE uid = ?").bind(actor.uid).run();
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
   return json({ success: true, data: mapUser(updated) });
 }
@@ -993,15 +1213,30 @@ async function handleUpdatePin(actor, request, env) {
 async function handleValidatePromo(url, env) {
   const rawCode = String(url.searchParams.get("code") || "").trim().toUpperCase();
   if (!rawCode) {
-    return json({ success: true, data: { valid: false, code: "", discountBdt: 0, message: "Promo code required" } });
+    return json({ success: true, data: { valid: false, code: "", discountBdt: 0, promoType: "PERMANENT", maxUses: 0, usedCount: 0, message: "Promo code required" } });
   }
   const promo = await safeFirst(env, "SELECT * FROM promo_codes WHERE UPPER(code) = ? AND active = 1", [rawCode]);
   if (!promo) {
-    return json({ success: true, data: { valid: false, code: rawCode, discountBdt: 0, message: "Invalid or expired promo code" } });
+    return json({ success: true, data: { valid: false, code: rawCode, discountBdt: 0, promoType: "PERMANENT", maxUses: 0, usedCount: 0, message: "Invalid or expired promo code" } });
   }
+  const pType = String(promo.promo_type || "PERMANENT").toUpperCase() === "LIMITED" ? "LIMITED" : "PERMANENT";
+  const maxUses = Math.max(0, safeInt(promo.max_uses, 0));
+  const usedCount = Math.max(0, safeInt(promo.used_count, 0));
+  if (pType === "LIMITED" && (maxUses <= 0 || usedCount >= maxUses)) {
+    return json({ success: true, data: { valid: false, code: promo.code, discountBdt: 0, promoType: pType, maxUses, usedCount, message: "Promo code usage limit has been reached" } });
+  }
+  const remainingText = pType === "LIMITED" ? ` (${Math.max(0, maxUses - usedCount)} left)` : " (Permanent)";
   return json({
     success: true,
-    data: { valid: true, code: promo.code, discountBdt: safeNum(promo.discount_bdt, 0), message: `Promo applied: ${safeNum(promo.discount_bdt, 0)} BDT discount` }
+    data: {
+      valid: true,
+      code: promo.code,
+      discountBdt: safeNum(promo.discount_bdt, 0),
+      promoType: pType,
+      maxUses,
+      usedCount,
+      message: `Promo applied: ${safeNum(promo.discount_bdt, 0)} BDT discount${remainingText}`
+    }
   });
 }
 
@@ -1014,16 +1249,35 @@ async function handlePurchasePlan(actor, request, env) {
 
   let discountBdt = 0;
   let promoApplied = null;
+  let promoRow = null;
   const cleanPromo = String(promoCode || "").trim().toUpperCase();
   if (cleanPromo) {
-    const promo = await safeFirst(env, "SELECT * FROM promo_codes WHERE UPPER(code) = ? AND active = 1", [cleanPromo]);
-    if (!promo) return json({ success: false, message: "Invalid or inactive promo code" }, 400);
-    discountBdt = Math.min(originalCost, safeNum(promo.discount_bdt, 0));
-    promoApplied = promo.code;
+    promoRow = await safeFirst(env, "SELECT * FROM promo_codes WHERE UPPER(code) = ? AND active = 1", [cleanPromo]);
+    if (!promoRow) return json({ success: false, message: "Invalid or inactive promo code" }, 400);
+    const pType = String(promoRow.promo_type || "PERMANENT").toUpperCase();
+    const maxUses = safeInt(promoRow.max_uses, 0);
+    const usedCount = safeInt(promoRow.used_count, 0);
+    if (pType === "LIMITED" && (maxUses <= 0 || usedCount >= maxUses)) {
+      return json({ success: false, message: "This promo code has reached its usage limit." }, 400);
+    }
+    discountBdt = Math.min(originalCost, safeNum(promoRow.discount_bdt, 0));
+    promoApplied = promoRow.code;
   }
 
   const netPaid = Math.max(0, originalCost - discountBdt);
   if (freshActor.balance_bdt < netPaid) return json({ success: false, message: `Insufficient balance (${netPaid} BDT needed)` }, 400);
+
+  if (promoRow) {
+    const promoUpd = await env.DB.prepare(`
+      UPDATE promo_codes
+      SET used_count = used_count + 1,
+          active = CASE WHEN promo_type = 'LIMITED' AND (used_count + 1) >= max_uses THEN 0 ELSE active END
+      WHERE id = ? AND active = 1 AND (promo_type != 'LIMITED' OR (max_uses > 0 AND used_count < max_uses))
+    `).bind(promoRow.id).run();
+    if (!promoUpd?.meta?.changes) {
+      return json({ success: false, message: "This promo code is no longer available." }, 400);
+    }
+  }
 
   const purchasedAtMs = Date.now();
   const expiresAtMs = purchasedAtMs + 30 * 86400000;
@@ -1046,17 +1300,20 @@ async function handlePurchasePlan(actor, request, env) {
     `).bind(freshActor.uid, refCode, purchasedAtMs, keys.dayKey, keys.weekKey, keys.monthKey, keys.yearKey).run();
     if (insRef?.meta?.changes > 0) {
       await env.DB.prepare("UPDATE users SET plan_activated_verified = 1 WHERE uid = ?").bind(freshActor.uid).run();
-      const rates = await getSettingJson(env, "rates_config", { referralGen1Bdt: 100, referralGen2Bdt: 30, referralGen3Bdt: 20 });
-      const genBonuses = [rates.referralGen1Bdt || 100, rates.referralGen2Bdt || 30, rates.referralGen3Bdt || 20];
+      const rates = await getSettingJson(env, "rates_config", {});
+      const genBonuses = getPlanReferralMatrix(planTier, rates);
       let refUid = refCode;
       const visited = new Set([freshActor.uid]);
-      for (let i = 0; i < 3 && refUid; i++) {
+      for (let i = 0; i < 5 && refUid; i++) {
         if (visited.has(refUid)) break;
         visited.add(refUid);
         const upline = await env.DB.prepare("SELECT uid, referral_code_used FROM users WHERE uid = ?").bind(refUid).first();
         if (!upline) break;
-        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(genBonuses[i], upline.uid).run();
-        await insertTx(env, upline.uid, `REFERRAL_GEN${i + 1}`, `Gen ${i + 1} Referral Bonus (${freshActor.uid})`, genBonuses[i], true, 0);
+        const amt = safeNum(genBonuses[i], 0);
+        if (amt > 0) {
+          await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(amt, upline.uid).run();
+          await insertTx(env, upline.uid, `REFERRAL_GEN${i + 1}`, `Gen ${i + 1} ${planTier} Referral Bonus (${freshActor.uid})`, amt, true, 0);
+        }
         refUid = String(upline.referral_code_used || "").trim();
       }
     }
@@ -1082,15 +1339,19 @@ async function handlePurchasePlan(actor, request, env) {
 async function handleRenewPlan(actor, env) {
   const cfg = PLAN_CONFIG[actor.active_plan];
   if (!cfg || actor.active_plan === "NONE") return json({ success: false, message: "No active plan" }, 400);
-  if (actor.balance_bdt < cfg.renew) return json({ success: false, message: `Insufficient balance (${cfg.renew} BDT needed)` }, 400);
+  const rates = await getSettingJson(env, "rates_config", {});
+  const renewFee = actor.active_plan === "PREMIUM"
+    ? safeNum(rates.premiumRenewPriceBdt, 200.0)
+    : safeNum(cfg.renew, 0);
+  if (actor.balance_bdt < renewFee) return json({ success: false, message: `Insufficient balance (${renewFee} BDT needed)` }, 400);
   const now = Date.now();
   const baseExp = Math.max(now, safeInt(actor.plan_expires_at_ms, 0));
   const nextExp = baseExp + 30 * 86400000;
   const daysLeft = Math.max(1, Math.ceil((nextExp - now) / 86400000));
   await env.DB.prepare(`
     UPDATE users SET balance_bdt = balance_bdt - ?, plan_days_remaining = ?, plan_expires_at_ms = ?, plan_expired = 0 WHERE uid = ?
-  `).bind(cfg.renew, daysLeft, nextExp, actor.uid).run();
-  await insertTx(env, actor.uid, "PLAN_RENEW", `Renewed ${actor.active_plan} Plan`, cfg.renew, false, 0);
+  `).bind(renewFee, daysLeft, nextExp, actor.uid).run();
+  await insertTx(env, actor.uid, "PLAN_RENEW", `Renewed ${actor.active_plan} Plan`, renewFee, false, 0);
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
   return json({ success: true, data: mapUser(updated) });
 }
@@ -1279,15 +1540,23 @@ async function handleWithdraw(actor, request, env) {
   if (freshActor.active_plan === "NONE") return json({ success: false, message: "Activate a plan first" }, 400);
   if (safeBool(freshActor.plan_expired)) return json({ success: false, message: "Your 30-day plan has expired. Renew plan to unlock withdrawals." }, 400);
 
-  const banks = await getSettingJson(env, "withdraw_banks", { bkashEnabled: true, nagadEnabled: true, redotpayEnabled: true, swiftEnabled: true });
+  const banks = await getSettingJson(env, "withdraw_banks", {
+    bkashEnabled: true, nagadEnabled: true, upayEnabled: true, redotpayEnabled: true,
+    binanceEnabled: true, wiseEnabled: true, payoneerEnabled: true, visaCardEnabled: true, swiftEnabled: true
+  });
   const mNorm = String(method || "").trim().toUpperCase();
   const isBankEnabled =
     (mNorm.includes("BKASH") && banks.bkashEnabled !== false) ||
     ((mNorm.includes("NAGAD") || mNorm.includes("NAGOD")) && banks.nagadEnabled !== false) ||
+    (mNorm.includes("UPAY") && banks.upayEnabled !== false) ||
     (mNorm.includes("REDOTPAY") && banks.redotpayEnabled !== false) ||
+    (mNorm.includes("BINANCE") && banks.binanceEnabled !== false) ||
+    (mNorm.includes("WISE") && banks.wiseEnabled !== false) ||
+    (mNorm.includes("PAYONEER") && banks.payoneerEnabled !== false) ||
+    ((mNorm.includes("VISA") || mNorm.includes("CARD")) && banks.visaCardEnabled !== false) ||
     (mNorm.includes("SWIFT") && banks.swiftEnabled !== false);
   if (!isBankEnabled) {
-    return json({ success: false, message: "এই ব্যাংক উইথড্র বন্ধ রয়েছে" }, 400);
+    return json({ success: false, message: "This withdrawal method is currently disabled." }, 400);
   }
 
   if (amount < cfg.minWithdraw || amount > cfg.maxWithdraw) {
@@ -1308,7 +1577,7 @@ async function handleWithdraw(actor, request, env) {
     INSERT INTO withdrawals (id, uid, method, wallet_number, bank_details_json, gross_amount_bdt, charge_bdt, net_payable_bdt, status, created_at_iso)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
   `).bind(wid, freshActor.uid, method, walletNumber, bankDetailsStr, amount, charge, amount, nowIso()).run();
-  await insertTx(env, freshActor.uid, "WITHDRAW", `Withdraw via ${method} (${walletNumber})`, amount, false, charge, "PENDING");
+  await insertTx(env, freshActor.uid, "WITHDRAW", `Withdraw via ${method} (${walletNumber})`, amount, false, charge, "PENDING", wid);
   await addCompanyProfit(env, "withdrawChargesBdt", charge);
 
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(freshActor.uid).first();
@@ -1340,13 +1609,24 @@ async function handleSendMoney(actor, request, env) {
 }
 
 async function handleGetTransactions(actor, url, env) {
-  const rows = await safeSelect(env, "SELECT * FROM transactions WHERE uid = ? ORDER BY created_at_iso DESC LIMIT 100", [actor.uid]);
+  const rows = await safeSelect(
+    env,
+    "SELECT * FROM transactions WHERE uid = ? ORDER BY created_at_ms DESC, rowid DESC LIMIT 100",
+    [actor.uid]
+  );
   return json({
     success: true,
     data: rows.map(r => ({
-      id: r.id, uid: r.uid, type: r.type, title: r.title,
-      amountBdt: r.amount_bdt, isCredit: Boolean(r.is_credit), feeBdt: r.fee_bdt,
-      status: r.status, createdAtIso: r.created_at_iso
+      id: r.id,
+      uid: r.uid,
+      type: r.type,
+      title: r.title,
+      amountBdt: safeNum(r.amount_bdt, 0),
+      isCredit: Boolean(r.is_credit),
+      feeBdt: safeNum(r.fee_bdt, 0),
+      status: r.status || "COMPLETED",
+      createdAtIso: r.created_at_iso || "",
+      createdAtMs: safeInt(r.created_at_ms, 0)
     }))
   });
 }
@@ -1354,13 +1634,34 @@ async function handleGetTransactions(actor, url, env) {
 // ---------------- Quick Actions & Marketplace ----------------
 
 async function handleGetReferrals(actor, env) {
-  const down = await safeSelect(env, "SELECT uid, name, profile_photo_url, active_plan FROM users WHERE referral_code_used = ?", [actor.uid]);
-  const downlineMembers = down.map(u => ({
-    uid: u.uid, name: u.name, photoUrl: u.profile_photo_url, isPlanActive: u.active_plan !== "NONE", generation: 1
-  }));
+  const downlineMembers = [];
+  let frontier = [actor.uid];
+  const seenDown = new Set([actor.uid]);
+  for (let g = 1; g <= 5 && frontier.length > 0; g++) {
+    const nextFrontier = [];
+    for (const parentUid of frontier.slice(0, 60)) {
+      const rows = await safeSelect(
+        env,
+        "SELECT uid, name, profile_photo_url, active_plan FROM users WHERE referral_code_used = ? LIMIT 100",
+        [parentUid]
+      );
+      for (const u of rows) {
+        if (seenDown.has(u.uid)) continue;
+        seenDown.add(u.uid);
+        downlineMembers.push({
+          uid: u.uid, name: u.name, photoUrl: u.profile_photo_url, isPlanActive: u.active_plan !== "NONE", generation: g
+        });
+        if (g < 5) nextFrontier.push(u.uid);
+      }
+    }
+    frontier = nextFrontier;
+  }
   const uplineChain = [];
   let ref = actor.referral_code_used;
-  for (let g = 1; g <= 3 && ref; g++) {
+  const seenUp = new Set([actor.uid]);
+  for (let g = 1; g <= 5 && ref; g++) {
+    if (seenUp.has(ref)) break;
+    seenUp.add(ref);
     const up = await env.DB.prepare("SELECT uid, name, profile_photo_url, active_plan, referral_code_used FROM users WHERE uid = ?").bind(ref).first();
     if (!up) break;
     uplineChain.push({ uid: up.uid, name: up.name, photoUrl: up.profile_photo_url, isPlanActive: up.active_plan !== "NONE", generation: g });
@@ -1374,10 +1675,10 @@ async function handleClaimTarget(actor, url, env) {
   const normalizedType = targetTypeRaw === "STREAK" ? "YEARLY" : targetTypeRaw;
   const keys = getPeriodKeys();
   const targetMeta = {
-    DAILY: { key: `DAILY:${keys.dayKey}`, col: "day_key", val: keys.dayKey, req: 5, reward: 100 },
-    WEEKLY: { key: `WEEKLY:${keys.weekKey}`, col: "week_key", val: keys.weekKey, req: 20, reward: 250 },
-    MONTHLY: { key: `MONTHLY:${keys.monthKey}`, col: "month_key", val: keys.monthKey, req: 50, reward: 500 },
-    YEARLY: { key: `YEARLY:${keys.yearKey}`, col: "year_key", val: keys.yearKey, req: 500, reward: 1000 }
+    DAILY: { key: `DAILY:${keys.dayKey}`, col: "day_key", val: keys.dayKey, req: 4, reward: 50 },
+    WEEKLY: { key: `WEEKLY:${keys.weekKey}`, col: "week_key", val: keys.weekKey, req: 15, reward: 100 },
+    MONTHLY: { key: `MONTHLY:${keys.monthKey}`, col: "month_key", val: keys.monthKey, req: 30, reward: 150 },
+    YEARLY: { key: `YEARLY:${keys.yearKey}`, col: "year_key", val: keys.yearKey, req: 150, reward: 300 }
   }[normalizedType];
   if (!targetMeta) return json({ success: false, message: "Invalid target type" }, 400);
 
@@ -1399,6 +1700,47 @@ async function handleClaimTarget(actor, url, env) {
   await insertTx(env, actor.uid, "TARGET_BONUS", `${normalizedType} Referral Target Bonus`, targetMeta.reward, true, 0);
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
   return json({ success: true, data: mapUser(updated) });
+}
+
+async function handleClaimStreak(actor, env) {
+  const todayKey = nowIso().slice(0, 10);
+  const yesterdayMs = Date.now() - 86400000;
+  const yesterdayKey = new Date(yesterdayMs).toISOString().slice(0, 10);
+  const lastDay = String(actor.last_streak_claim_day || "").trim();
+  if (lastDay === todayKey) {
+    return json({ success: false, message: "You have already claimed today's login streak." }, 400);
+  }
+  let prevStreak = safeInt(actor.streak_count, 0);
+  let forfeited = 0;
+  let forfeitedProfit = 0;
+  if (lastDay && lastDay !== yesterdayKey && prevStreak > 0) {
+    forfeited = prevStreak;
+    // Forfeit missed streak milestone value into Company Profit
+    forfeitedProfit = prevStreak >= 1000 ? 100 : prevStreak >= 100 ? 10 : prevStreak >= 30 ? 1 : prevStreak >= 10 ? 0.50 : 0;
+    if (forfeitedProfit > 0) {
+      await addCompanyProfit(env, "forfeitedStreakProfitBdt", forfeitedProfit);
+    }
+    prevStreak = 0;
+  }
+  const nextStreak = prevStreak + 1;
+  let bonus = 0;
+  if (nextStreak === 10) bonus = 0.50;
+  else if (nextStreak === 30) bonus = 1.0;
+  else if (nextStreak === 100) bonus = 10.0;
+  else if (nextStreak === 1000) bonus = 100.0;
+
+  await env.DB.prepare(
+    "UPDATE users SET streak_count = ?, login_streak_days = ?, last_streak_claim_day = ?, streak_forfeited_days = streak_forfeited_days + ?, balance_bdt = balance_bdt + ? WHERE uid = ?"
+  ).bind(nextStreak, nextStreak, todayKey, forfeited, bonus, actor.uid).run();
+  if (bonus > 0) {
+    await insertTx(env, actor.uid, "STREAK_BONUS", `Login Streak Milestone (Day ${nextStreak})`, bonus, true, 0);
+  }
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({
+    success: true,
+    message: bonus > 0 ? `Day ${nextStreak} streak claimed! Bonus ৳${bonus.toFixed(2)} credited.` : `Day ${nextStreak} streak checked in!`,
+    data: mapUser(updated)
+  });
 }
 
 async function handleGetNotices(env) {
@@ -1515,18 +1857,72 @@ async function handleSubmitTyping(actor, request, env) {
   if (gate.error) return gate.error;
   const freshActor = gate.user;
   const { articleText } = await readJson(request);
+  const cfg = PLAN_CONFIG[freshActor.active_plan] || PLAN_CONFIG.NONE;
+  const dailyLimit = Math.max(1, safeInt(cfg.typingLimit, 1));
+  const rewardBdt = safeNum(cfg.typingReward, 1.00);
   const todayKey = nowIso().slice(0, 10);
-  const existing = await safeFirst(
+  const cntRow = await safeFirst(
     env,
-    "SELECT 1 FROM typing_submissions WHERE uid = ? AND substr(created_at_iso, 1, 10) = ?",
+    "SELECT COUNT(*) AS cnt FROM typing_submissions WHERE uid = ? AND substr(created_at_iso, 1, 10) = ?",
     [freshActor.uid, todayKey]
   );
-  if (existing) {
-    return json({ success: false, message: "আপনি আজকে ইতিমধ্যে টাইপিং জব জমা দিয়েছেন (দিনে সর্বোচ্চ ১টি)" }, 400);
+  const todayCount = safeInt(cntRow?.cnt, 0);
+  if (todayCount >= dailyLimit) {
+    return json({ success: false, message: `Daily typing limit reached for ${freshActor.active_plan} (${todayCount}/${dailyLimit}). Please try again tomorrow.` }, 400);
   }
   await env.DB.prepare("INSERT INTO typing_submissions (id, uid, article_text, status, created_at_iso, created_at_ms) VALUES (?, ?, ?, 'PENDING', ?, ?)")
     .bind(`typ_${crypto.randomUUID().slice(0, 8)}`, freshActor.uid, articleText || "", nowIso(), Date.now()).run();
-  return json({ success: true, message: "Submitted for review" });
+  return json({ success: true, message: `Submitted for review (${todayCount + 1}/${dailyLimit} today · ৳${rewardBdt.toFixed(2)} upon approval)` });
+}
+
+async function handleGetAdStatus(actor, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const cfg = PLAN_CONFIG[freshActor.active_plan] || PLAN_CONFIG.NONE;
+  const now = Date.now();
+  let win = await safeFirst(env, "SELECT * FROM user_ad_windows WHERE uid = ?", [freshActor.uid]);
+  let completed = safeInt(win?.completed_count, 0);
+  let cooldownUntilMs = safeInt(win?.cooldown_until_ms, 0);
+  if (cooldownUntilMs > 0 && now >= cooldownUntilMs) {
+    completed = 0;
+    cooldownUntilMs = 0;
+    await env.DB.prepare("UPDATE user_ad_windows SET completed_count = 0, cooldown_until_ms = 0, last_link_start_ms = 0 WHERE uid = ?").bind(freshActor.uid).run();
+  }
+  return json({
+    success: true,
+    data: {
+      activePlan: freshActor.active_plan,
+      rewardPerLinkBdt: cfg.adReward || 0.15,
+      linksPerCycle: cfg.adLinks || 5,
+      completedCount: completed,
+      requiredStaySec: cfg.adStaySec || 90,
+      cooldownHours: cfg.adCooldownHours || 1,
+      cooldownUntilMs,
+      lastLinkStartMs: safeInt(win?.last_link_start_ms, 0)
+    }
+  });
+}
+
+async function handleStartAdLink(actor, env) {
+  const gate = await requireActivePlan(env, actor);
+  if (gate.error) return gate.error;
+  const freshActor = gate.user;
+  const now = Date.now();
+  let win = await safeFirst(env, "SELECT * FROM user_ad_windows WHERE uid = ?", [freshActor.uid]);
+  if (win && safeInt(win.cooldown_until_ms, 0) > now) {
+    const mins = Math.ceil((safeInt(win.cooldown_until_ms, 0) - now) / 60000);
+    return json({ success: false, message: `Ad links are renewing. Please come back in ${mins} minute(s).` }, 400);
+  }
+  if (win && safeInt(win.cooldown_until_ms, 0) > 0 && now >= safeInt(win.cooldown_until_ms, 0)) {
+    await env.DB.prepare("UPDATE user_ad_windows SET completed_count = 0, cooldown_until_ms = 0, last_link_start_ms = ?, cycle_start_ms = ? WHERE uid = ?")
+      .bind(now, now, freshActor.uid).run();
+  } else {
+    await env.DB.prepare(`
+      INSERT INTO user_ad_windows (uid, cycle_start_ms, completed_count, last_link_start_ms, cooldown_until_ms)
+      VALUES (?, ?, 0, ?, 0)
+      ON CONFLICT(uid) DO UPDATE SET last_link_start_ms = excluded.last_link_start_ms
+    `).bind(freshActor.uid, now, now).run();
+  }
+  return json({ success: true, data: { startedAtMs: now } });
 }
 
 async function handleAdViewReward(actor, env) {
@@ -1534,11 +1930,45 @@ async function handleAdViewReward(actor, env) {
   if (gate.error) return gate.error;
   const freshActor = gate.user;
   const cfg = PLAN_CONFIG[freshActor.active_plan] || PLAN_CONFIG.BASIC;
-  const reward = cfg.adReward || 0.10;
+  const now = Date.now();
+  const maxLinks = cfg.adLinks || 5;
+  const staySec = cfg.adStaySec || 90;
+  const cooldownMs = (cfg.adCooldownHours || 1) * 3600000;
+
+  let win = await safeFirst(env, "SELECT * FROM user_ad_windows WHERE uid = ?", [freshActor.uid]);
+  let completed = safeInt(win?.completed_count, 0);
+  const cooldownUntil = safeInt(win?.cooldown_until_ms, 0);
+  if (cooldownUntil > now) {
+    const mins = Math.ceil((cooldownUntil - now) / 60000);
+    return json({ success: false, message: `Ad cycle completed. Next reset in ${mins} minute(s).` }, 400);
+  }
+  if (cooldownUntil > 0 && now >= cooldownUntil) {
+    completed = 0;
+  }
+  if (completed >= maxLinks) {
+    const nextRenew = now + cooldownMs;
+    await env.DB.prepare("UPDATE user_ad_windows SET cooldown_until_ms = ? WHERE uid = ?").bind(nextRenew, freshActor.uid).run();
+    return json({ success: false, message: `All ${maxLinks} links completed. Resets in ${cfg.adCooldownHours || 1} hour(s).` }, 400);
+  }
+  const lastStart = safeInt(win?.last_link_start_ms, 0);
+  if (lastStart > 0 && (now - lastStart) < (staySec - 5) * 1000) {
+    const waitSec = Math.ceil(((staySec - 5) * 1000 - (now - lastStart)) / 1000);
+    return json({ success: false, message: `Please stay on the ad page for ${waitSec} more second(s).` }, 400);
+  }
+
+  const nextCompleted = completed + 1;
+  const nextCooldown = nextCompleted >= maxLinks ? (now + cooldownMs) : 0;
+  await env.DB.prepare(`
+    INSERT INTO user_ad_windows (uid, cycle_start_ms, completed_count, last_link_start_ms, cooldown_until_ms)
+    VALUES (?, ?, ?, 0, ?)
+    ON CONFLICT(uid) DO UPDATE SET completed_count = excluded.completed_count, last_link_start_ms = 0, cooldown_until_ms = excluded.cooldown_until_ms
+  `).bind(freshActor.uid, now, nextCompleted, nextCooldown).run();
+
+  const reward = cfg.adReward || 0.15;
   await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reward, freshActor.uid).run();
-  await insertTx(env, freshActor.uid, "AD_VIEW", `Ad View Reward (${freshActor.active_plan})`, reward, true, 0);
+  await insertTx(env, freshActor.uid, "AD_VIEW", `Ad View Reward ${nextCompleted}/${maxLinks} (${freshActor.active_plan})`, reward, true, 0);
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(freshActor.uid).first();
-  return json({ success: true, data: mapUser(updated) });
+  return json({ success: true, message: `Reward ৳${reward.toFixed(2)} credited (${nextCompleted}/${maxLinks})`, data: mapUser(updated) });
 }
 
 async function handleRecordAdImpression(url, env) {
@@ -1574,6 +2004,18 @@ async function handleSubmitSmm(actor, request, env) {
   const b = await readJson(request);
   const p = await env.DB.prepare("SELECT * FROM smm_platforms WHERE id = ?").bind(b.platformId).first();
   if (!p) return json({ success: false, message: "SMM task not found" }, 404);
+  const dailyLimit = safeInt(p.daily_limit_per_user, 0);
+  if (dailyLimit > 0) {
+    const todayKey = nowIso().slice(0, 10);
+    const cntRow = await safeFirst(
+      env,
+      "SELECT COUNT(*) AS cnt FROM smm_submissions WHERE platform_id = ? AND user_uid = ? AND substr(created_at_iso, 1, 10) = ?",
+      [p.id, freshActor.uid, todayKey]
+    );
+    if (safeInt(cntRow?.cnt, 0) >= dailyLimit) {
+      return json({ success: false, message: `Daily limit reached for this SMM task (${dailyLimit}/day).` }, 400);
+    }
+  }
   if (safeInt(p.total_slots, 0) > 0) {
     const slotRes = await env.DB.prepare(
       "UPDATE smm_platforms SET remaining_slots = remaining_slots - 1 WHERE id = ? AND remaining_slots > 0"
@@ -1592,41 +2034,89 @@ async function handleSubmitSmm(actor, request, env) {
   return json({ success: true, message: "SMM submitted" });
 }
 
+function getQuizRewardForPlan(planTier, rates = {}) {
+  const tier = String(planTier || "NONE").toUpperCase();
+  if (tier === "BASIC") return safeNum(rates.quizRewardBasicBdt, 2.0);
+  if (tier === "STANDARD") return safeNum(rates.quizRewardStandardBdt, 4.0);
+  if (tier === "PREMIUM") return safeNum(rates.quizRewardPremiumBdt, 6.0);
+  return 0.0;
+}
+
+async function handleGetTodayQuiz(actor, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  const todayKey = nowIso().slice(0, 10);
+  const quizRow = await safeFirst(env, "SELECT * FROM daily_quizzes WHERE date_key = ?", [todayKey])
+    || await safeFirst(env, "SELECT * FROM daily_quizzes ORDER BY date_key DESC LIMIT 1");
+  const attempt = await safeFirst(
+    env,
+    "SELECT * FROM quiz_claims WHERE uid = ? AND (date_key = ? OR date_key = ?)",
+    [freshActor.uid, todayKey, `LOCK_${todayKey}`]
+  );
+  const rates = await getSettingJson(env, "rates_config", {});
+  const questions = quizRow ? safeParseJson(quizRow.questions_json, []) : [];
+  const planReward = getQuizRewardForPlan(freshActor.active_plan, rates);
+  const basicRewardBdt = safeNum(rates.quizRewardBasicBdt, 2.0);
+  const standardRewardBdt = safeNum(rates.quizRewardStandardBdt, 4.0);
+  const premiumRewardBdt = safeNum(rates.quizRewardPremiumBdt, 6.0);
+  return json({
+    success: true,
+    data: {
+      dateKey: todayKey,
+      rewardBdt: planReward > 0 ? planReward : safeNum(quizRow?.reward_bdt, 4.0),
+      basicRewardBdt,
+      standardRewardBdt,
+      premiumRewardBdt,
+      alreadyAttemptedToday: Boolean(attempt),
+      questions: questions.slice(0, 12).map(q => ({
+        question: String(q.question || ""),
+        options: Array.isArray(q.options) ? q.options.map(String).slice(0, 4) : [],
+        correctIndex: safeInt(q.correctIndex, 0)
+      }))
+    }
+  });
+}
+
 async function handleClaimQuiz(actor, request, env) {
   const gate = await requireActivePlan(env, actor);
   if (gate.error) return gate.error;
   const freshActor = gate.user;
-  const cfg = PLAN_CONFIG[freshActor.active_plan] || PLAN_CONFIG.BASIC;
-  const cooldownMs = (cfg.quizHours || 24) * 3600000;
   const now = Date.now();
+  const todayKey = nowIso().slice(0, 10);
 
-  const lastRow = await safeFirst(env, "SELECT COALESCE(MAX(last_attempt_ms), 0) AS last_ms FROM quiz_claims WHERE uid = ?", [freshActor.uid]);
-  const lastAttempt = safeInt(lastRow?.last_ms, 0);
-  if (lastAttempt > 0 && now - lastAttempt < cooldownMs) {
-    const remMin = Math.ceil((cooldownMs - (now - lastAttempt)) / 60000);
-    return json({ success: false, message: `কুইজ লক আছে। আরও ${remMin} মিনিট পর চেষ্টা করুন।` }, 400);
+  const already = await safeFirst(
+    env,
+    "SELECT 1 FROM quiz_claims WHERE uid = ? AND (date_key = ? OR date_key = ?)",
+    [freshActor.uid, todayKey, `LOCK_${todayKey}`]
+  );
+  if (already) {
+    return json({ success: false, message: "You have already played today's quiz. Please come back tomorrow." }, 400);
   }
 
-  const { dateKey, correctCount, rewardBdt, timedOutOrWrong } = await readJson(request);
-  const key = `${dateKey || nowIso().slice(0, 10)}_${now}`;
+  const { correctCount, totalQuestions, timedOutOrWrong } = await readJson(request);
+  const quizRow = await safeFirst(env, "SELECT questions_json, reward_bdt FROM daily_quizzes WHERE date_key = ?", [todayKey])
+    || await safeFirst(env, "SELECT questions_json, reward_bdt FROM daily_quizzes ORDER BY date_key DESC LIMIT 1");
+  const dbQuestions = quizRow ? safeParseJson(quizRow.questions_json, []) : [];
+  const requiredCount = dbQuestions.length >= 12 ? 12 : Math.max(4, safeInt(totalQuestions, 12));
 
-  if (timedOutOrWrong || Number(correctCount) < 5) {
+  if (timedOutOrWrong || Number(correctCount) < requiredCount) {
     await env.DB.prepare("INSERT OR REPLACE INTO quiz_claims (uid, date_key, reward_bdt, last_attempt_ms) VALUES (?, ?, 0, ?)")
-      .bind(freshActor.uid, `LOCK_${key}`, now).run();
+      .bind(freshActor.uid, `LOCK_${todayKey}`, now).run();
     return json({
       success: true,
-      message: "Quiz locked for plan cooldown",
+      message: "Wrong answer or timeout. Today's quiz is now closed.",
       data: mapUser(freshActor)
     });
   }
 
-  const reward = Math.min(0.50, Number(rewardBdt || 0.50));
+  const rates = await getSettingJson(env, "rates_config", {});
+  const planReward = getQuizRewardForPlan(freshActor.active_plan, rates);
+  const reward = planReward > 0 ? planReward : safeNum(quizRow?.reward_bdt, 4.0);
   await env.DB.prepare("INSERT INTO quiz_claims (uid, date_key, reward_bdt, last_attempt_ms) VALUES (?, ?, ?, ?)")
-    .bind(freshActor.uid, key, reward, now).run();
+    .bind(freshActor.uid, todayKey, reward, now).run();
   await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reward, freshActor.uid).run();
-  await insertTx(env, freshActor.uid, "QUIZ_REWARD", `Quiz Job 5/5 (${dateKey || "Passed"})`, reward, true, 0);
+  await insertTx(env, freshActor.uid, "QUIZ_REWARD", `Daily Quiz ${requiredCount}/${requiredCount} (${freshActor.active_plan} · ${todayKey})`, reward, true, 0);
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(freshActor.uid).first();
-  return json({ success: true, data: mapUser(updated) });
+  return json({ success: true, message: `Congratulations! Earned ৳${reward.toFixed(2)}`, data: mapUser(updated) });
 }
 
 async function handleJobFeed(url, env) {
@@ -1699,7 +2189,7 @@ async function handleSubmitMicroJob(actor, request, env) {
   await env.DB.prepare("INSERT INTO job_submissions (id, job_id, worker_uid, proof_text, proof_media_url, proof_entries_json, status, created_at_iso, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)")
     .bind(subId, job.id, freshActor.uid, b.proofText || "", bVal(b.proofMediaUrl), entriesJson, nowIso(), now).run();
   if (job.publisher_uid) {
-    await createNotification(env, job.publisher_uid, "নতুন জব সাবমিশন", `${freshActor.name || freshActor.uid} আপনার '${job.title}' জবে প্রুফ জমা দিয়েছেন।`, "JOB_SUBMISSION", subId);
+    await createNotification(env, job.publisher_uid, "New Job Submission", `${freshActor.name || freshActor.uid} submitted proof for '${job.title}'.`, "JOB_SUBMISSION", subId);
   }
   return json({ success: true, message: "Submitted for publisher review" });
 }
@@ -1713,12 +2203,13 @@ async function handleMobileRecharge(actor, request, env) {
     const drv = await env.DB.prepare("SELECT * FROM drive_offers WHERE id = ?").bind(b.driveOfferId).first();
     if (drv) cashback = Number(drv.commission_profit_bdt || 0);
   }
+  const rcId = `rc_${crypto.randomUUID().slice(0, 8)}`;
   await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(amount, actor.uid).run();
   await env.DB.prepare(`
     INSERT INTO recharge_topups (id, uid, request_type, operator_or_game, target_number_or_game_uid, amount_bdt, cashback_bdt, status)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')
-  `).bind(`rc_${crypto.randomUUID().slice(0, 8)}`, actor.uid, b.driveOfferId ? "DRIVE_OFFER" : "MOBILE_RECHARGE", b.operatorName, b.mobileNumber, amount, cashback).run();
-  await insertTx(env, actor.uid, "MOBILE_RECHARGE", `${b.operatorName} (${b.mobileNumber})`, amount, false, 0, "PENDING");
+  `).bind(rcId, actor.uid, b.driveOfferId ? "DRIVE_OFFER" : "MOBILE_RECHARGE", b.operatorName, b.mobileNumber, amount, cashback).run();
+  await insertTx(env, actor.uid, "MOBILE_RECHARGE", `${b.operatorName} (${b.mobileNumber})`, amount, false, 0, "PENDING", rcId);
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
   return json({ success: true, data: mapUser(updated) });
 }
@@ -1727,15 +2218,15 @@ async function handleGameTopUp(actor, request, env) {
   const b = await readJson(request);
   const pkg = await env.DB.prepare("SELECT * FROM topup_packages WHERE id = ?").bind(b.packageId).first();
   if (!pkg) return json({ success: false, message: "TopUp package not found" }, 404);
-  if (actor.balance_bdt < pkg.price_bdt) return json({ success: false, message: "Insufficient balance" }, 400);
-  const netCost = pkg.price_bdt - pkg.cashback_bdt;
-  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(netCost, actor.uid).run();
+  const priceBdt = safeNum(pkg.price_bdt, 0);
+  if (actor.balance_bdt < priceBdt) return json({ success: false, message: "Insufficient balance" }, 400);
+  const gtId = `gt_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(priceBdt, actor.uid).run();
   await env.DB.prepare(`
     INSERT INTO recharge_topups (id, uid, request_type, operator_or_game, target_number_or_game_uid, amount_bdt, cashback_bdt, status)
     VALUES (?, ?, 'GAME_TOPUP', ?, ?, ?, ?, 'PENDING')
-  `).bind(`gt_${crypto.randomUUID().slice(0, 8)}`, actor.uid, `${b.gameName} ${pkg.diamonds_label}`, b.playerGameUid, pkg.price_bdt, pkg.cashback_bdt).run();
-  await insertTx(env, actor.uid, "GAME_TOPUP", `${b.gameName} (${b.playerGameUid})`, pkg.price_bdt, false, 0, "PENDING");
-  if (pkg.cashback_bdt > 0) await insertTx(env, actor.uid, "CASHBACK", `TopUp Cashback`, pkg.cashback_bdt, true, 0);
+  `).bind(gtId, actor.uid, `${b.gameName} ${pkg.diamonds_label}`, b.playerGameUid, priceBdt, safeNum(pkg.cashback_bdt, 0)).run();
+  await insertTx(env, actor.uid, "GAME_TOPUP", `${b.gameName} (${b.playerGameUid})`, priceBdt, false, 0, "PENDING", gtId);
   const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
   return json({ success: true, data: mapUser(updated) });
 }
@@ -1796,9 +2287,9 @@ async function handlePlaceResellOrder(actor, request, env) {
     JSON.stringify(Array.isArray(b.selectedVariants) ? b.selectedVariants : []),
     resellPrice, commission, iso, now, p.publisher_uid || "", adminPrice
   ).run();
-  await insertTx(env, freshActor.uid, "RESELL_ORDER", `Order ${p.title} (Escrow)`, resellPrice, false, 0, "PENDING");
+  await insertTx(env, freshActor.uid, "RESELL_ORDER", `Order ${p.title} (Escrow)`, resellPrice, false, 0, "PENDING", oid);
   if (p.publisher_uid) {
-    await createNotification(env, p.publisher_uid, "নতুন রিসেলিং অর্ডার", `${p.title} অর্ডার এসেছে (${adminPrice} BDT পেন্ডিং ব্যালেন্সে যোগ হয়েছে)। ৫ দিনের মধ্যে ডেলিভারি নিশ্চিত করুন।`, "RESELL_ORDER", oid);
+    await createNotification(env, p.publisher_uid, "New Reselling Order", `New order for '${p.title}' (${adminPrice} BDT added to pending balance). Confirm delivery within 5 days.`, "RESELL_ORDER", oid);
   }
   return json({
     success: true,
@@ -1995,14 +2486,14 @@ async function handlePublisherReviewJobSubmission(actor, request, env) {
     .bind(nextStatus, sub.id).run();
   if (!upd?.meta?.changes) return json({ success: false, message: "Already reviewed" }, 400);
 
-  if (nextStatus === "APPROVED") {
+    if (nextStatus === "APPROVED") {
     await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(sub.price_per_slot_bdt, sub.worker_uid).run();
     await insertTx(env, sub.worker_uid, "MICRO_JOB_REWARD", `Task Approved: ${sub.job_title}`, sub.price_per_slot_bdt, true, 0);
-    await createNotification(env, sub.worker_uid, "জব অনুমোদিত হয়েছে", `আপনার '${sub.job_title}' কাজটি অনুমোদিত হয়েছে (${sub.price_per_slot_bdt} BDT)।`, "JOB_APPROVED", sub.id);
+    await createNotification(env, sub.worker_uid, "Job Approved", `Your submission for '${sub.job_title}' was approved (+৳${sub.price_per_slot_bdt}).`, "JOB_APPROVED", sub.id);
   } else {
     await env.DB.prepare("UPDATE micro_jobs SET remaining_slots = MIN(total_slots, remaining_slots + 1) WHERE id = ?")
       .bind(sub.job_id).run();
-    await createNotification(env, sub.worker_uid, "জব বাতিল হয়েছে", `আপনার '${sub.job_title}' প্রুফটি গ্রহণ করা হয়নি।`, "JOB_REJECTED", sub.id);
+    await createNotification(env, sub.worker_uid, "Job Rejected", `Your submission for '${sub.job_title}' was not accepted.`, "JOB_REJECTED", sub.id);
   }
   return json({ success: true, message: `Submission ${nextStatus}` });
 }
@@ -2031,21 +2522,27 @@ async function handlePublisherConfirmOrder(actor, request, env) {
       .bind(order.id).run();
     if (!upd?.meta?.changes) return json({ success: false, message: "Order already finalized" }, 400);
 
+    await env.DB.prepare("UPDATE transactions SET status = 'COMPLETED' WHERE uid = ? AND type = 'RESELL_ORDER' AND status = 'PENDING' AND (ref_id = ? OR ABS(amount_bdt - ?) < 0.01)")
+      .bind(order.buyer_uid, order.id, safeNum(order.paid_bdt, 0)).run();
+
     if (pubUid && adminPrice > 0) {
       await env.DB.prepare("UPDATE users SET pending_balance_bdt = MAX(0, pending_balance_bdt - ?), balance_bdt = balance_bdt + ? WHERE uid = ?")
         .bind(adminPrice, adminPrice, pubUid).run();
-      await insertTx(env, pubUid, "RESELL_ESCROW_RELEASE", `Product Delivered (${order.product_code})`, adminPrice, true, 0);
+      await insertTx(env, pubUid, "RESELL_ESCROW_RELEASE", `Product Delivered (${order.product_code})`, adminPrice, true, 0, "COMPLETED", order.id);
     }
     if (commission > 0) {
       await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(commission, order.buyer_uid).run();
-      await insertTx(env, order.buyer_uid, "CASHBACK", `Reselling Profit (${order.product_code})`, commission, true, 0);
+      await insertTx(env, order.buyer_uid, "CASHBACK", `Reselling Profit (${order.product_code})`, commission, true, 0, "COMPLETED", order.id);
     }
-    await createNotification(env, order.buyer_uid, "পণ্য ডেলিভারি সম্পন্ন", `আপনার '${order.product_title}' অর্ডারটি ডেলিভারি হয়েছে এবং প্রফিট (${commission} BDT) ব্যালেন্সে যোগ হয়েছে।`, "RESELL_DELIVERED", order.id);
+    await createNotification(env, order.buyer_uid, "Order Delivered", `Your order '${order.product_title}' is delivered and profit (+৳${commission}) was credited.`, "RESELL_DELIVERED", order.id);
     return json({ success: true, message: "Product delivered; escrow and buyer profit released" });
   } else {
     const upd = await env.DB.prepare("UPDATE resell_orders SET status = 'REJECTED', held_released = 1 WHERE id = ? AND status = 'PENDING'")
       .bind(order.id).run();
     if (!upd?.meta?.changes) return json({ success: false, message: "Order already finalized" }, 400);
+
+    await env.DB.prepare("UPDATE transactions SET status = 'REFUNDED' WHERE uid = ? AND type = 'RESELL_ORDER' AND status = 'PENDING' AND (ref_id = ? OR ABS(amount_bdt - ?) < 0.01)")
+      .bind(order.buyer_uid, order.id, safeNum(order.paid_bdt, 0)).run();
 
     if (pubUid && adminPrice > 0) {
       await env.DB.prepare("UPDATE users SET pending_balance_bdt = MAX(0, pending_balance_bdt - ?) WHERE uid = ?")
@@ -2057,7 +2554,7 @@ async function handlePublisherConfirmOrder(actor, request, env) {
       await insertTx(env, order.buyer_uid, "RESELL_REFUND", `Order Refund (${order.product_code})`, refund, true, 0);
     }
     await env.DB.prepare("UPDATE resell_products SET stock_slots = stock_slots + 1 WHERE product_code = ?").bind(order.product_code).run();
-    await createNotification(env, order.buyer_uid, "অর্ডার বাতিল ও রিফান্ড", `আপনার '${order.product_title}' অর্ডারটি বাতিল হয়ে ${refund} BDT রিফান্ড করা হয়েছে।`, "RESELL_REFUND", order.id);
+    await createNotification(env, order.buyer_uid, "Order Cancelled & Refunded", `Your order '${order.product_title}' was cancelled and ৳${refund} was refunded.`, "RESELL_REFUND", order.id);
     return json({ success: true, message: "Order rejected and buyer refunded" });
   }
 }
@@ -2153,8 +2650,11 @@ async function handleLookupPeer(actor, url, env) {
   const uid = String(url.searchParams.get("uid") || "").trim();
   const u = await env.DB.prepare("SELECT uid, name, role, profile_photo_url, e2e_public_key, active_plan FROM users WHERE uid = ?").bind(uid).first();
   if (!u) return json({ success: false, message: "UID not found" }, 404);
-  if (actor.role === "USER" && normalizeEnum(u.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER") === "USER") {
-    return json({ success: false, message: "সাধারণ ব্যবহারকারীরা একে অপরের সাথে সরাসরি চ্যাট করতে পারবেন না" }, 403);
+  const isActorStaff = ["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(actor.role);
+  const isActorPremium = actor.active_plan === "PREMIUM" && !safeBool(actor.plan_expired);
+  const targetRole = normalizeEnum(u.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  if (!isActorStaff && !isActorPremium && actor.role === "USER" && targetRole === "USER") {
+    return json({ success: false, message: "Upgrade to Premium Plan to search and message other users directly by UID." }, 403);
   }
   return json({
     success: true,
@@ -2187,8 +2687,9 @@ async function handleSendRelay(actor, request, env) {
   const actorRole = normalizeEnum(freshActor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
   const recipRole = normalizeEnum(recipient.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
   if (actorRole === "USER") {
-    if (recipRole === "USER") {
-      return json({ success: false, message: "ব্যবহারকারীরা একে অপরকে মেসেজ পাঠাতে পারবেন না" }, 403);
+    const isPrem = freshActor.active_plan === "PREMIUM" && !safeBool(freshActor.plan_expired);
+    if (recipRole === "USER" && !isPrem) {
+      return json({ success: false, message: "Upgrade to Premium Plan to message other users directly." }, 403);
     }
     const gate = await requireActivePlan(env, freshActor);
     if (gate.error) return gate.error;
@@ -2483,8 +2984,9 @@ async function handleP2pInvite(actor, request, env) {
   const b = await readJson(request);
   const callee = await env.DB.prepare("SELECT uid, name, role, active_plan, plan_expired, caller_tune_url FROM users WHERE uid = ?").bind(b.peerUid).first();
   if (!callee) return json({ success: false, message: "Recipient UID not found" }, 404);
-  if (role === "USER" && normalizeEnum(callee.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER") === "USER") {
-    return json({ success: false, message: "ব্যবহারকারীরা একে অপরকে কল করতে পারবেন না" }, 403);
+  const isActorPrem = freshActor.active_plan === "PREMIUM" && !safeBool(freshActor.plan_expired);
+  if (role === "USER" && normalizeEnum(callee.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER") === "USER" && !isActorPrem) {
+    return json({ success: false, message: "Upgrade to Premium Plan to call other users directly." }, 403);
   }
   const callId = `p2p_${crypto.randomUUID().slice(0, 12)}`;
   await env.DB.prepare(`
@@ -2650,7 +3152,8 @@ async function handleSfuCallEnd(url, env) {
 // ---------------- Admin, Moderator & Super Admin RBAC ----------------
 
 async function handleAdminRoutes(actor, method, path, url, request, env) {
-  if (!["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(actor.role)) {
+  const actorRoleUpper = String(actor.role || "").toUpperCase();
+  if (!["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(actorRoleUpper)) {
     return json({ success: false, message: "Staff access required" }, 403);
   }
   const perms = getEffectivePermissions(actor);
@@ -2678,6 +3181,24 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
       }))
     });
   }
+
+  // --- Winterlands 2026 Admin Routes (KYC, SMS Payments, Local Banks, Quiz, Operators, Games, Teams, Profit) ---
+  if (method === "GET" && path === "/api/v1/admin/kyc") return await handleAdminListKyc(env);
+  if (method === "POST" && path === "/api/v1/admin/kyc/review") return await handleAdminReviewKyc(actor, request, env);
+  if (method === "POST" && path === "/api/v1/admin/sms-payment/ingest") return await handleAdminIngestSmsPayment(actor, request, env);
+  if (method === "GET" && path === "/api/v1/admin/sms-payment/logs") return await handleAdminListSmsLogs(actor, env);
+  if (method === "GET" && path === "/api/v1/admin/local-banks") return await handleAdminListLocalBanks(actor, env);
+  if (method === "POST" && path === "/api/v1/admin/local-banks/upsert") return await handleAdminUpsertLocalBank(actor, request, env);
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/local-banks/")) return await handleAdminDeleteLocalBank(actor, path.split("/").pop(), env);
+  if (method === "POST" && path === "/api/v1/admin/quiz/upsert") return await handleAdminUpsertDailyQuiz(actor, request, env);
+  if (method === "POST" && path === "/api/v1/admin/roasting/config") return await handleAdminUpsertRoastingConfig(actor, request, env);
+  if (method === "POST" && path === "/api/v1/admin/roasting/review") return await handleAdminReviewRoasting(actor, request, env);
+  if (method === "POST" && path === "/api/v1/admin/drive-operators/upsert") return await handleAdminUpsertDriveOperator(actor, request, env);
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/drive-operators/")) return await handleAdminDeleteDriveOperator(actor, path.split("/").pop(), env);
+  if (method === "POST" && path === "/api/v1/admin/topup-games/upsert") return await handleAdminUpsertTopUpGame(actor, request, env);
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/topup-games/")) return await handleAdminDeleteTopUpGame(actor, path.split("/").pop(), env);
+  if (method === "DELETE" && path.startsWith("/api/v1/admin/teams/")) return await handleAdminDeleteTeam(actor, path.split("/").pop(), env);
+  if (method === "POST" && path === "/api/v1/admin/company-profit/set") return await handleAdminSetCompanyProfit(actor, request, env);
 
   if (method === "GET" && path === "/api/v1/admin/dashboard") {
     await runLazyAutoSweeps(env);
@@ -2734,7 +3255,7 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
         : safeSelect(env, "SELECT * FROM smm_submissions WHERE creator_uid = ? ORDER BY created_at_iso DESC", [actor.uid]),
       safeSelect(
         env,
-        "SELECT t.*, COALESCE(u.name, '') AS user_name FROM typing_submissions t LEFT JOIN users u ON t.uid = u.uid WHERE t.status = 'PENDING' ORDER BY t.created_at_iso DESC"
+        "SELECT t.*, COALESCE(u.name, '') AS user_name, COALESCE(u.active_plan, 'STANDARD') AS plan_tier FROM typing_submissions t LEFT JOIN users u ON t.uid = u.uid WHERE t.status = 'PENDING' ORDER BY t.created_at_iso DESC"
       ),
       safeSelect(
         env,
@@ -2803,16 +3324,28 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
       rewardPriceBdt: s.reward_price_bdt, moderatorCode: String(s.moderator_code || ""),
       status: s.status, createdAtIso: s.created_at_iso
     }));
-    const typingSubmissions = typingRows.map(t => ({
-      id: t.id, uid: t.uid, userName: String(t.user_name || ""),
-      articleText: String(t.article_text || ""), status: t.status, createdAtIso: t.created_at_iso
-    }));
+    const typingSubmissions = typingRows.map(t => {
+      const tier = String(t.plan_tier || "STANDARD").toUpperCase();
+      const rewardBdt = safeNum((PLAN_CONFIG[tier] || PLAN_CONFIG.STANDARD).typingReward, 1.50);
+      return {
+        id: t.id, uid: t.uid, userName: String(t.user_name || ""),
+        articleText: String(t.article_text || ""), status: t.status, createdAtIso: t.created_at_iso,
+        planTier: tier, rewardBdt
+      };
+    });
     const feedbacks = feedbackRows.map(f => ({
       id: f.id, uid: f.uid, userName: String(f.user_name || ""), stars: safeInt(f.stars, 5),
       comment: String(f.comment || ""), createdAtIso: String(f.created_at_iso || "")
     }));
     const promoCodes = rawPromoCodes.map(p => ({
-      id: p.id, code: p.code, discountBdt: safeNum(p.discount_bdt, 0), active: safeBool(p.active), createdAtIso: p.created_at_iso || ""
+      id: p.id,
+      code: p.code,
+      discountBdt: safeNum(p.discount_bdt, 0),
+      active: safeBool(p.active),
+      promoType: normalizeEnum(p.promo_type, ["PERMANENT", "LIMITED"], "PERMANENT"),
+      maxUses: safeInt(p.max_uses, 0),
+      usedCount: safeInt(p.used_count, 0),
+      createdAtIso: p.created_at_iso || ""
     }));
     const categories = rawCategories.map(c => ({
       id: c.id, targetType: c.target_type, name: c.name
@@ -2845,6 +3378,18 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
       createdAtIso: String(l.created_at_iso ?? "")
     }));
 
+    const roastingConfig = await getSettingJson(env, "roasting_campaign", {
+      title: "Daily Roasting Campaign",
+      promptText: "Drop your funniest roast or witty comment on today's featured photo!",
+      imageUrl: "",
+      active: true,
+      rewardBdt: 1.0
+    });
+    const roastingSubsRows = await safeSelect(
+      env,
+      "SELECT r.*, COALESCE(u.name, '') AS user_name, COALESCE(u.active_plan, 'NONE') AS plan_tier FROM roasting_submissions r LEFT JOIN users u ON r.uid = u.uid ORDER BY r.created_at_ms DESC, r.created_at_iso DESC LIMIT 120"
+    );
+
     return json({
       success: true,
       data: {
@@ -2859,7 +3404,19 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
         allJobs: jobs, allAds: ads, homeBanners: banners, allProducts: products,
         notices, feedPosts, audioTracks, driveOffers, topUpPackages, smmPlatforms, smmSubmissions, typingSubmissions,
         companyConfig, ratesConfig, withdrawBanks, appUpdatePopup, adminTotpLinked: safeBool(actor.totp_linked),
-        ecosystemBalance: finalEco, feedbacks, promoCodes, categories, discoverGroups
+        ecosystemBalance: finalEco, feedbacks, promoCodes, categories, discoverGroups,
+        kycRequests: (await safeSelect(env, "SELECT k.*, COALESCE(u.name, '') AS user_name FROM kyc_requests k LEFT JOIN users u ON k.uid = u.uid ORDER BY k.created_at_iso DESC LIMIT 100")).map(mapKycRequest),
+        localPaymentBanks: (await safeSelect(env, "SELECT * FROM local_payment_banks ORDER BY sort_order ASC, name ASC")).map(mapLocalBank),
+        smsPaymentLogs: isMod ? [] : (await safeSelect(env, "SELECT * FROM sms_payment_logs ORDER BY created_at_iso DESC LIMIT 100")).map(mapSmsLog),
+        driveOperators: (await safeSelect(env, "SELECT * FROM drive_operators ORDER BY name ASC")).map(o => ({ id: o.id, name: o.name, active: safeBool(o.active) })),
+        topUpGames: (await safeSelect(env, "SELECT * FROM topup_games ORDER BY name ASC")).map(g => ({ id: g.id, name: g.name, unitLabel: g.unit_label, active: safeBool(g.active) })),
+        teams: (await safeSelect(env, "SELECT t.*, (SELECT COUNT(*) FROM users u WHERE u.team_name = t.name) AS cnt FROM teams t")).map(t => ({
+          id: t.id, name: t.name, leaderUid: t.leader_uid, memberCount: safeInt(t.cnt, 0),
+          description: String(t.description || ""), teamLink: String(t.team_link || ""),
+          leaderTelegram: String(t.leader_telegram || ""), admin1Telegram: String(t.admin1_telegram || ""), admin2Telegram: String(t.admin2_telegram || "")
+        })),
+        roastingConfig,
+        roastingSubmissions: roastingSubsRows.map(mapRoastingSubmission)
       }
     });
   }
@@ -2886,11 +3443,38 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
     if (!perms.has("PROCESS_RECHARGE") && !perms.has("PROCESS_GAME_TOPUPS")) return forbidden();
     const b = await readJson(request);
     const reqRow = await env.DB.prepare("SELECT * FROM recharge_topups WHERE id = ?").bind(b.targetId).first();
-    if (reqRow && reqRow.status === "PENDING" && b.status === "SUCCESS" && reqRow.cashback_bdt > 0 && reqRow.request_type !== "GAME_TOPUP") {
-      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reqRow.cashback_bdt, reqRow.uid).run();
-      await insertTx(env, reqRow.uid, "CASHBACK", `Offer Cashback`, reqRow.cashback_bdt, true, 0);
+    if (!reqRow) return json({ success: false, message: "Request not found" }, 404);
+    if (reqRow.status !== "PENDING") return json({ success: false, message: "Already processed" }, 400);
+    const nextStatus = String(b.status || "").toUpperCase() === "SUCCESS" ? "SUCCESS" : "FAILED";
+    const upd = await env.DB.prepare("UPDATE recharge_topups SET status = ? WHERE id = ? AND status = 'PENDING'")
+      .bind(nextStatus, reqRow.id).run();
+    if (!upd?.meta?.changes) return json({ success: false, message: "Already processed" }, 400);
+
+    if (nextStatus === "SUCCESS") {
+      await env.DB.prepare(`
+        UPDATE transactions SET status = 'COMPLETED'
+        WHERE uid = ? AND status = 'PENDING' AND (ref_id = ? OR (type IN ('MOBILE_RECHARGE', 'GAME_TOPUP') AND ABS(amount_bdt - ?) < 0.01))
+      `).bind(reqRow.uid, reqRow.id, safeNum(reqRow.amount_bdt, 0)).run();
+      if (safeNum(reqRow.cashback_bdt, 0) > 0) {
+        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reqRow.cashback_bdt, reqRow.uid).run();
+        const cbTitle = reqRow.request_type === "GAME_TOPUP"
+          ? `Game Top-Up Cashback (${reqRow.operator_or_game})`
+          : `Offer Cashback (${reqRow.operator_or_game})`;
+        await insertTx(env, reqRow.uid, "CASHBACK", cbTitle, reqRow.cashback_bdt, true, 0, "COMPLETED", reqRow.id);
+      }
+      await createNotification(env, reqRow.uid, "Request Completed", `${reqRow.operator_or_game} (${reqRow.target_number_or_game_uid}) completed.`, "RECHARGE_SUCCESS", reqRow.id);
+    } else {
+      const refund = safeNum(reqRow.amount_bdt, 0);
+      await env.DB.prepare(`
+        UPDATE transactions SET status = 'REFUNDED'
+        WHERE uid = ? AND status = 'PENDING' AND (ref_id = ? OR (type IN ('MOBILE_RECHARGE', 'GAME_TOPUP') AND ABS(amount_bdt - ?) < 0.01))
+      `).bind(reqRow.uid, reqRow.id, refund).run();
+      if (refund > 0) {
+        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(refund, reqRow.uid).run();
+        await insertTx(env, reqRow.uid, "RECHARGE_REFUND", `Refund: ${reqRow.operator_or_game}`, refund, true, 0, "COMPLETED", reqRow.id);
+      }
+      await createNotification(env, reqRow.uid, "Request Refunded", `${reqRow.operator_or_game} failed and ৳${refund.toFixed(2)} was refunded to your wallet.`, "RECHARGE_FAILED", reqRow.id);
     }
-    await env.DB.prepare("UPDATE recharge_topups SET status = ? WHERE id = ?").bind(b.status, b.targetId).run();
     return json({ success: true, message: "Processed" });
   }
   if (method === "POST" && path === "/api/v1/admin/tickets/reply") {
@@ -2962,15 +3546,16 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
     }
 
     await env.DB.prepare(`
-      INSERT INTO smm_platforms (id, name, instructions, reward_price_bdt, tutorial_video_url, credential_fields_json, creator_uid, total_slots, remaining_slots, escrow_held)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO smm_platforms (id, name, instructions, reward_price_bdt, tutorial_video_url, credential_fields_json, creator_uid, total_slots, remaining_slots, escrow_held, logo_url, daily_limit_per_user)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET name=excluded.name, instructions=excluded.instructions, reward_price_bdt=excluded.reward_price_bdt,
       tutorial_video_url=excluded.tutorial_video_url, credential_fields_json=excluded.credential_fields_json,
-      total_slots=excluded.total_slots, remaining_slots=excluded.remaining_slots, escrow_held=excluded.escrow_held
+      total_slots=excluded.total_slots, remaining_slots=excluded.remaining_slots, escrow_held=excluded.escrow_held,
+      logo_url=excluded.logo_url, daily_limit_per_user=excluded.daily_limit_per_user
     `).bind(
       id, b.name || "", b.instructions || "", rewardPrice, bVal(b.tutorialVideoUrl),
       JSON.stringify(b.credentialFields || ["Credential", "Password"]), creatorUid || "",
-      nextTotalSlots, nextRemainingSlots, escrowHeld ? 1 : 0
+      nextTotalSlots, nextRemainingSlots, escrowHeld ? 1 : 0, bVal(b.logoUrl), Math.max(0, safeInt(b.dailyLimitPerUser, 0))
     ).run();
 
     const saved = await safeFirst(env, "SELECT * FROM smm_platforms WHERE id = ?", [id]);
@@ -3050,9 +3635,11 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
     if (sub.status !== "PENDING") return json({ success: false, message: "Already reviewed" }, 400);
     const nextStatus = b.status === "APPROVED" ? "APPROVED" : "REJECTED";
     if (nextStatus === "APPROVED") {
-      const reward = 0.50;
+      const submitter = await safeFirst(env, "SELECT active_plan FROM users WHERE uid = ?", [sub.uid]);
+      const tier = String(submitter?.active_plan || "STANDARD").toUpperCase();
+      const reward = safeNum((PLAN_CONFIG[tier] || PLAN_CONFIG.STANDARD).typingReward, 1.50);
       await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reward, sub.uid).run();
-      await insertTx(env, sub.uid, "TYPING_JOB", "Typing Job Approved (50 Poisha)", reward, true, 0);
+      await insertTx(env, sub.uid, "TYPING_JOB", `Typing Job Approved (${tier} · ৳${reward.toFixed(2)})`, reward, true, 0);
     }
     await env.DB.prepare("UPDATE typing_submissions SET status = ? WHERE id = ?").bind(nextStatus, sub.id).run();
     return json({ success: true, message: `Typing submission ${nextStatus}` });
@@ -3065,19 +3652,7 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
     const conflict = await env.DB.prepare("SELECT 1 FROM users WHERE uid = ?").bind(b.newUid).first();
     if (conflict) return json({ success: false, message: "UID already in use" }, 409);
 
-    await env.DB.batch([
-      env.DB.prepare("UPDATE users SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE users SET referral_code_used = ? WHERE referral_code_used = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE transactions SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE micro_jobs SET publisher_uid = ? WHERE publisher_uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE resell_products SET publisher_uid = ? WHERE publisher_uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE smm_platforms SET creator_uid = ? WHERE creator_uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE smm_submissions SET creator_uid = ? WHERE creator_uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE smm_submissions SET user_uid = ? WHERE user_uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE resell_orders SET buyer_uid = ? WHERE buyer_uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE sessions SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid),
-      env.DB.prepare("UPDATE user_location_history SET uid = ? WHERE uid = ?").bind(b.newUid, b.currentUid)
-    ]);
+    await migrateUidAtomically(env, b.currentUid, b.newUid);
     await logAudit(env, actor, "EDIT_UID", b.newUid, `Changed ${b.currentUid} -> ${b.newUid}: ${b.reason || ""}`);
     return json({ success: true, message: "UID updated" });
   }
@@ -3087,12 +3662,40 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
     if (actor.role !== "SUPER_ADMIN" && !perms.has("MANAGE_WITHDRAWALS")) return forbidden();
     const b = await readJson(request);
     const wd = await env.DB.prepare("SELECT * FROM withdrawals WHERE id = ?").bind(b.targetId).first();
-    if (wd && wd.status === "PENDING" && b.status === "REJECTED") {
-      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(wd.gross_amount_bdt + wd.charge_bdt, wd.uid).run();
-    } else if (wd && b.status === "APPROVED") {
-      await env.DB.prepare("UPDATE users SET total_withdrawn_bdt = total_withdrawn_bdt + ? WHERE uid = ?").bind(wd.gross_amount_bdt, wd.uid).run();
+    if (!wd) return json({ success: false, message: "Withdrawal not found" }, 404);
+    if (wd.status !== "PENDING") return json({ success: false, message: "Withdrawal already reviewed" }, 400);
+    const nextStatus = String(b.status || "").toUpperCase() === "APPROVED" ? "APPROVED" : "REJECTED";
+    const upd = await env.DB.prepare("UPDATE withdrawals SET status = ? WHERE id = ? AND status = 'PENDING'")
+      .bind(nextStatus, wd.id).run();
+    if (!upd?.meta?.changes) return json({ success: false, message: "Withdrawal already reviewed" }, 400);
+
+    if (nextStatus === "REJECTED") {
+      const refundTotal = safeNum(wd.gross_amount_bdt, 0) + safeNum(wd.charge_bdt, 0);
+      await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ?, monthly_withdrawals_used = MAX(0, monthly_withdrawals_used - 1) WHERE uid = ?")
+        .bind(refundTotal, wd.uid).run();
+      const charge = safeNum(wd.charge_bdt, 0);
+      if (charge > 0) {
+        const curProfit = await getSettingJson(env, "company_profit", { totalCompanyProfitBdt: 0 });
+        curProfit.withdrawChargesBdt = Math.max(0, safeNum(curProfit.withdrawChargesBdt, 0) - charge);
+        curProfit.totalCompanyProfitBdt = Math.max(0, safeNum(curProfit.totalCompanyProfitBdt, 0) - charge);
+        await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('company_profit', ?)")
+          .bind(JSON.stringify(curProfit)).run();
+      }
+      await env.DB.prepare(`
+        UPDATE transactions SET status = 'REJECTED'
+        WHERE uid = ? AND type = 'WITHDRAW' AND status = 'PENDING' AND (ref_id = ? OR ABS(amount_bdt - ?) < 0.01)
+      `).bind(wd.uid, wd.id, safeNum(wd.gross_amount_bdt, 0)).run();
+      await insertTx(env, wd.uid, "WITHDRAW_REFUND", `Withdrawal Rejected Refund (${wd.method})`, refundTotal, true, 0, "COMPLETED", wd.id);
+      await createNotification(env, wd.uid, "Withdrawal Rejected", `Your ৳${wd.gross_amount_bdt} ${wd.method} withdrawal was rejected and ৳${refundTotal.toFixed(2)} refunded.`, "WITHDRAW_REJECTED", wd.id);
+    } else {
+      await env.DB.prepare("UPDATE users SET total_withdrawn_bdt = total_withdrawn_bdt + ? WHERE uid = ?")
+        .bind(wd.gross_amount_bdt, wd.uid).run();
+      await env.DB.prepare(`
+        UPDATE transactions SET status = 'COMPLETED'
+        WHERE uid = ? AND type = 'WITHDRAW' AND status = 'PENDING' AND (ref_id = ? OR ABS(amount_bdt - ?) < 0.01)
+      `).bind(wd.uid, wd.id, safeNum(wd.gross_amount_bdt, 0)).run();
+      await createNotification(env, wd.uid, "Withdrawal Approved", `Your ৳${wd.gross_amount_bdt} ${wd.method} withdrawal has been approved.`, "WITHDRAW_APPROVED", wd.id);
     }
-    await env.DB.prepare("UPDATE withdrawals SET status = ? WHERE id = ?").bind(b.status, b.targetId).run();
     return json({ success: true, message: "Updated" });
   }
 
@@ -3155,8 +3758,7 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
       await insertTx(env, b.targetUid, "PLAN_RENEW", `Admin Renewed ${tier} Plan (30 Days)`, 0, true, 0);
     } else if (b.action === "DELETE") {
       if (!perms.has("DELETE_ACCOUNT")) return forbidden();
-      await env.DB.prepare("DELETE FROM users WHERE uid = ?").bind(b.targetUid).run();
-      await env.DB.prepare("DELETE FROM user_location_history WHERE uid = ?").bind(b.targetUid).run();
+      await deleteUserAndPostedServices(env, b.targetUid);
     }
     await logAudit(env, actor, `ACCOUNT_${b.action}`, b.targetUid, b.reason || "");
     return json({ success: true, message: "Applied" });
@@ -3266,7 +3868,12 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
     const payload = {
       bkashEnabled: b.bkashEnabled !== false,
       nagadEnabled: b.nagadEnabled !== false,
+      upayEnabled: b.upayEnabled !== false,
       redotpayEnabled: b.redotpayEnabled !== false,
+      binanceEnabled: b.binanceEnabled !== false,
+      wiseEnabled: b.wiseEnabled !== false,
+      payoneerEnabled: b.payoneerEnabled !== false,
+      visaCardEnabled: b.visaCardEnabled !== false,
       swiftEnabled: b.swiftEnabled !== false
     };
     await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('withdraw_banks', ?)")
@@ -3301,13 +3908,29 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
     const id = b.id || `prm_${crypto.randomUUID().slice(0, 8)}`;
     const code = String(b.code || "").trim().toUpperCase();
     if (!code) return json({ success: false, message: "Promo code required" }, 400);
+    const promoType = normalizeEnum(b.promoType || "PERMANENT", ["PERMANENT", "LIMITED"], "PERMANENT");
+    const maxUses = promoType === "LIMITED" ? Math.max(1, safeInt(b.maxUses, 1)) : 0;
     const iso = nowIso();
     await env.DB.prepare(`
-      INSERT INTO promo_codes (id, code, discount_bdt, active, created_at_iso) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET code=excluded.code, discount_bdt=excluded.discount_bdt, active=excluded.active
-    `).bind(id, code, safeNum(b.discountBdt, 0), b.active === false ? 0 : 1, iso).run();
+      INSERT INTO promo_codes (id, code, discount_bdt, active, promo_type, max_uses, used_count, created_at_iso)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+      ON CONFLICT(id) DO UPDATE SET code=excluded.code, discount_bdt=excluded.discount_bdt, active=excluded.active,
+      promo_type=excluded.promo_type, max_uses=excluded.max_uses
+    `).bind(id, code, safeNum(b.discountBdt, 0), b.active === false ? 0 : 1, promoType, maxUses, iso).run();
     const saved = await safeFirst(env, "SELECT * FROM promo_codes WHERE id = ?", [id]);
-    return json({ success: true, data: { id: saved.id, code: saved.code, discountBdt: safeNum(saved.discount_bdt, 0), active: safeBool(saved.active), createdAtIso: saved.created_at_iso } });
+    return json({
+      success: true,
+      data: {
+        id: saved.id,
+        code: saved.code,
+        discountBdt: safeNum(saved.discount_bdt, 0),
+        active: safeBool(saved.active),
+        promoType: normalizeEnum(saved.promo_type, ["PERMANENT", "LIMITED"], "PERMANENT"),
+        maxUses: safeInt(saved.max_uses, 0),
+        usedCount: safeInt(saved.used_count, 0),
+        createdAtIso: saved.created_at_iso
+      }
+    });
   }
   if (method === "DELETE" && path.startsWith("/api/v1/admin/promos/")) {
     if (!perms.has("MANAGE_APP_SETTINGS") && !perms.has("MANAGE_MEMBERSHIP_PLANS")) return forbidden();
@@ -3916,11 +4539,23 @@ function getEffectivePermissions(user) {
   return new Set();
 }
 
-async function insertTx(env, uid, type, title, amountBdt, isCredit, feeBdt = 0, status = "COMPLETED") {
+async function insertTx(env, uid, type, title, amountBdt, isCredit, feeBdt = 0, status = "COMPLETED", refId = null) {
   await env.DB.prepare(`
-    INSERT INTO transactions (id, uid, type, title, amount_bdt, is_credit, fee_bdt, status, created_at_iso)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(`tx_${crypto.randomUUID().slice(0, 10)}`, uid, type, title, safeNum(amountBdt, 0), isCredit ? 1 : 0, safeNum(feeBdt, 0), status, nowIso()).run();
+    INSERT INTO transactions (id, uid, type, title, amount_bdt, is_credit, fee_bdt, status, ref_id, created_at_iso, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    `tx_${crypto.randomUUID().slice(0, 10)}`,
+    uid,
+    type,
+    title,
+    safeNum(amountBdt, 0),
+    isCredit ? 1 : 0,
+    safeNum(feeBdt, 0),
+    status,
+    refId || null,
+    nowIso(),
+    Date.now()
+  ).run();
 }
 
 async function addCompanyProfit(env, field, delta) {
@@ -4022,7 +4657,7 @@ async function requireActivePlan(env, actor) {
     return {
       error: json({
         success: false,
-        message: "কাজ করার জন্য অনুগ্রহ করে প্রথমে একটি মেম্বারশিপ প্ল্যান অ্যাক্টিভ করুন"
+        message: "Please activate a membership plan first to continue."
       }, 403)
     };
   }
@@ -4131,22 +4766,24 @@ async function runLazyAutoSweeps(env) {
       const upd = await env.DB.prepare("UPDATE job_submissions SET status = 'APPROVED' WHERE id = ? AND status = 'PENDING'").bind(s.id).run();
       if (upd?.meta?.changes > 0) {
         await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(s.price_per_slot_bdt, s.worker_uid).run();
-        await insertTx(env, s.worker_uid, "MICRO_JOB_REWARD", `Auto-Approved (30h): ${s.job_title}`, s.price_per_slot_bdt, true, 0);
-        await createNotification(env, s.worker_uid, "জব অটো-অনুমোদিত", `৩০ ঘণ্টা অতিক্রান্ত হওয়ায় '${s.job_title}' কাজটি স্বয়ংক্রিয়ভাবে অনুমোদিত হয়েছে।`, "JOB_APPROVED", s.id);
+        await insertTx(env, s.worker_uid, "MICRO_JOB_REWARD", `Auto-Approved (30h): ${s.job_title}`, s.price_per_slot_bdt, true, 0, "COMPLETED", s.id);
+        await createNotification(env, s.worker_uid, "Job Auto-Approved", `Your submission for '${s.job_title}' was auto-approved after 30 hours.`, "JOB_APPROVED", s.id);
       }
     }
 
     const expiredTyping = await safeSelect(
       env,
-      "SELECT id, uid FROM typing_submissions WHERE status = 'PENDING' AND created_at_ms > 0 AND (? - created_at_ms) >= ? LIMIT 50",
+      "SELECT t.id, t.uid, COALESCE(u.active_plan, 'STANDARD') AS plan_tier FROM typing_submissions t LEFT JOIN users u ON t.uid = u.uid WHERE t.status = 'PENDING' AND t.created_at_ms > 0 AND (? - t.created_at_ms) >= ? LIMIT 50",
       [now, h30]
     );
     for (const t of expiredTyping) {
+      const tier = String(t.plan_tier || "STANDARD").toUpperCase();
+      const typingReward = safeNum((PLAN_CONFIG[tier] || PLAN_CONFIG.STANDARD).typingReward, 1.50);
       const upd = await env.DB.prepare("UPDATE typing_submissions SET status = 'APPROVED' WHERE id = ? AND status = 'PENDING'").bind(t.id).run();
       if (upd?.meta?.changes > 0) {
-        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + 0.50 WHERE uid = ?").bind(t.uid).run();
-        await insertTx(env, t.uid, "TYPING_JOB", "Typing Job Auto-Approved (30h)", 0.50, true, 0);
-        await createNotification(env, t.uid, "টাইপিং জব অনুমোদিত", "৩০ ঘণ্টা অতিক্রান্ত হওয়ায় আপনার টাইপিং জব স্বয়ংক্রিয়ভাবে অনুমোদিত হয়েছে (০.৫০ টাকা)।", "TYPING_APPROVED", t.id);
+        await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(typingReward, t.uid).run();
+        await insertTx(env, t.uid, "TYPING_JOB", `Typing Job Auto-Approved (${tier} · 30h)`, typingReward, true, 0, "COMPLETED", t.id);
+        await createNotification(env, t.uid, "Typing Job Approved", `Auto-approved after 30h (৳${typingReward.toFixed(2)}).`, "TYPING_APPROVED", t.id);
       }
     }
 
@@ -4166,13 +4803,15 @@ async function runLazyAutoSweeps(env) {
         if (pubUid && adminPrice > 0) {
           await env.DB.prepare("UPDATE users SET pending_balance_bdt = MAX(0, pending_balance_bdt - ?) WHERE uid = ?").bind(adminPrice, pubUid).run();
         }
+        await env.DB.prepare("UPDATE transactions SET status = 'REFUNDED' WHERE uid = ? AND type = 'RESELL_ORDER' AND status = 'PENDING' AND (ref_id = ? OR ABS(amount_bdt - ?) < 0.01)")
+          .bind(o.buyer_uid, o.id, safeNum(o.paid_bdt, 0)).run();
         const refund = safeNum(o.paid_bdt, 0);
         if (refund > 0) {
           await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(refund, o.buyer_uid).run();
-          await insertTx(env, o.buyer_uid, "RESELL_REFUND", `Auto-Refund (5d): ${o.product_code}`, refund, true, 0);
+          await insertTx(env, o.buyer_uid, "RESELL_REFUND", `Auto-Refund (5d): ${o.product_code}`, refund, true, 0, "COMPLETED", o.id);
         }
         await env.DB.prepare("UPDATE resell_products SET stock_slots = stock_slots + 1 WHERE product_code = ?").bind(o.product_code).run();
-        await createNotification(env, o.buyer_uid, "অর্ডার অটো-রিফান্ড", "অর্ডারটি অ্যাকশন নেওয়া হয়নি বিধায় রিফান্ড করা হয়েছে", "RESELL_AUTO_REFUND", o.id);
+        await createNotification(env, o.buyer_uid, "Order Auto-Refunded", "Your order was refunded because the seller did not respond within 5 days.", "RESELL_AUTO_REFUND", o.id);
       }
     }
   } catch (_) {}
@@ -4193,7 +4832,7 @@ async function handleSetCallerTune(actor, request, env) {
   const role = normalizeEnum(freshActor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
   const isPrem = role === "ADMIN" || role === "SUPER_ADMIN" || (freshActor.active_plan === "PREMIUM" && !safeBool(freshActor.plan_expired));
   if (!isPrem) {
-    return json({ success: false, message: "কলার টিউন শুধুমাত্র প্রিমিয়াম প্ল্যানের জন্য" }, 403);
+    return json({ success: false, message: "Caller Tune is available exclusively for Premium Plan members." }, 403);
   }
   const b = await readJson(request);
   const urlVal = b.audioUrl ? String(b.audioUrl).trim() : null;
@@ -4331,8 +4970,8 @@ function mapUser(u, adminVisiblePin = null) {
     balanceBdt: safeNum(u.balance_bdt, 0),
     pendingBalanceBdt: safeNum(u.pending_balance_bdt, 0),
     totalWithdrawnBdt: safeNum(u.total_withdrawn_bdt, 0),
-    loginStreakDays: safeInt(u.login_streak_days, 1),
-    accountAgeDays: safeInt(u.account_age_days, 1),
+    loginStreakDays: safeInt(u.streak_count ?? u.login_streak_days, 1),
+    accountAgeDays: computeLiveAccountAgeDays(u.created_at_iso, u.account_age_days),
     createdAtIso: String(u.created_at_iso ?? ""),
     monthlyWithdrawalsUsed: safeInt(u.monthly_withdrawals_used, 0),
     dailyActivityPercent: safeInt(u.daily_activity_percent, 0),
@@ -4346,7 +4985,13 @@ function mapUser(u, adminVisiblePin = null) {
     latitude: u.latitude != null ? Number(u.latitude) : null,
     longitude: u.longitude != null ? Number(u.longitude) : null,
     locationAddress: u.location_address ? String(u.location_address) : null,
-    locationUpdatedAtIso: u.location_updated_at_iso ? String(u.location_updated_at_iso) : null
+    locationUpdatedAtIso: u.location_updated_at_iso ? String(u.location_updated_at_iso) : null,
+    lockedEscrowBdt: safeNum(u.locked_escrow_bdt, 0),
+    kycStatus: normalizeEnum(u.kyc_status, ["NONE", "PENDING", "VERIFIED", "REJECTED"], "NONE"),
+    firstLoginLocationDone: safeBool(u.first_login_location_done),
+    lastStreakClaimDay: u.last_streak_claim_day ? String(u.last_streak_claim_day) : null,
+    streakCount: safeInt(u.streak_count, 0),
+    biometricLoginCount: safeInt(u.biometric_login_count, 0)
   };
 }
 
@@ -4435,7 +5080,9 @@ function mapSmmPlatform(s) {
     creatorUid: String(s.creator_uid ?? ""),
     totalSlots: safeInt(s.total_slots, 0),
     remainingSlots: safeInt(s.remaining_slots, 0),
-    availableEmailCount: safeInt(s.avail_emails, 0)
+    availableEmailCount: safeInt(s.avail_emails, 0),
+    logoUrl: s.logo_url ? String(s.logo_url) : null,
+    dailyLimitPerUser: safeInt(s.daily_limit_per_user, 0)
   };
 }
 
@@ -4485,3 +5132,870 @@ function mapSfuCall(c) {
     status: String(c.status || "RINGING")
   };
 }
+
+// ---------------- Winterlands 2026 Core Helpers & Modules ----------------
+
+function getPlanReferralMatrix(planTier, rates = {}) {
+  const tier = String(planTier || "").toUpperCase();
+  if (tier === "BASIC") {
+    return [
+      safeNum(rates.basicRefGen1, 80.0),
+      safeNum(rates.basicRefGen2, 30.0),
+      safeNum(rates.basicRefGen3, 20.0),
+      safeNum(rates.basicRefGen4, 10.0),
+      safeNum(rates.basicRefGen5, 5.0)
+    ];
+  }
+  if (tier === "STANDARD") {
+    return [
+      safeNum(rates.standardRefGen1, 120.0),
+      safeNum(rates.standardRefGen2, 50.0),
+      safeNum(rates.standardRefGen3, 30.0),
+      safeNum(rates.standardRefGen4, 20.0),
+      safeNum(rates.standardRefGen5, 10.0)
+    ];
+  }
+  if (tier === "PREMIUM") {
+    return [
+      safeNum(rates.premiumRefGen1, 200.0),
+      safeNum(rates.premiumRefGen2, 100.0),
+      safeNum(rates.premiumRefGen3, 50.0),
+      safeNum(rates.premiumRefGen4, 30.0),
+      safeNum(rates.premiumRefGen5, 15.0)
+    ];
+  }
+  return [0, 0, 0, 0, 0];
+}
+
+function computeLiveAccountAgeDays(createdAtIso, fallback = 1) {
+  if (!createdAtIso) return Math.max(1, safeInt(fallback, 1));
+  const parsed = Date.parse(String(createdAtIso).replace(" ", "T"));
+  if (!Number.isFinite(parsed)) return Math.max(1, safeInt(fallback, 1));
+  const diffDays = Math.floor((Date.now() - parsed) / 86400000) + 1;
+  return Math.max(1, diffDays);
+}
+
+async function migrateUidAtomically(env, oldUid, newUid) {
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE users SET referral_code_used = ? WHERE referral_code_used = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE transactions SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE pending_deposits SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE withdrawals SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE micro_jobs SET publisher_uid = ? WHERE publisher_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE job_submissions SET worker_uid = ? WHERE worker_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE ad_banners SET publisher_uid = ? WHERE publisher_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE resell_products SET publisher_uid = ? WHERE publisher_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE resell_orders SET buyer_uid = ? WHERE buyer_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE resell_orders SET publisher_uid = ? WHERE publisher_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE smm_platforms SET creator_uid = ? WHERE creator_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE smm_submissions SET creator_uid = ? WHERE creator_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE smm_submissions SET user_uid = ? WHERE user_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE typing_submissions SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE quiz_claims SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE target_claims SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE referral_verifications SET referrer_uid = ? WHERE referrer_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE referral_verifications SET referred_uid = ? WHERE referred_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE support_tickets SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE feedbacks SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE teams SET leader_uid = ? WHERE leader_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE user_notifications SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE user_location_history SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE kyc_requests SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE freelance_gigs SET seller_uid = ? WHERE seller_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE freelance_orders SET buyer_uid = ? WHERE buyer_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE freelance_orders SET seller_uid = ? WHERE seller_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE courses SET creator_uid = ? WHERE creator_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE course_purchases SET buyer_uid = ? WHERE buyer_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE course_purchases SET creator_uid = ? WHERE creator_uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE user_ad_windows SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE roasting_submissions SET uid = ? WHERE uid = ?").bind(newUid, oldUid),
+    env.DB.prepare("UPDATE sessions SET uid = ? WHERE uid = ?").bind(newUid, oldUid)
+  ]);
+}
+
+function mapKycRequest(k) {
+  return {
+    id: String(k.id ?? ""),
+    uid: String(k.uid ?? ""),
+    userName: String(k.user_name ?? ""),
+    docType: String(k.doc_type ?? ""),
+    frontPhotoUrl: String(k.front_photo_url ?? ""),
+    backPhotoUrl: String(k.back_photo_url ?? ""),
+    selfiePhotoUrl: String(k.selfie_photo_url ?? ""),
+    otpPhone: String(k.otp_phone ?? ""),
+    adminOtpCode: k.admin_otp_code ? String(k.admin_otp_code) : null,
+    status: normalizeEnum(k.status, ["PENDING", "VERIFIED", "REJECTED"], "PENDING"),
+    rejectionReason: k.rejection_reason ? String(k.rejection_reason) : null,
+    feeBdt: safeNum(k.fee_bdt, 10.0),
+    createdAtIso: String(k.created_at_iso ?? ""),
+    updatedAtIso: String(k.updated_at_iso ?? "")
+  };
+}
+
+function mapLocalBank(b) {
+  return {
+    id: String(b.id ?? ""),
+    name: String(b.name ?? ""),
+    providerKey: String(b.provider_key ?? "BKASH"),
+    accountNumber: String(b.account_number ?? ""),
+    instructions: String(b.instructions ?? ""),
+    logoUrl: b.logo_url ? String(b.logo_url) : null,
+    cardColorHex: String(b.card_color_hex || "#E2136E"),
+    buttonColorHex: String(b.button_color_hex || "#E2136E"),
+    active: safeBool(b.active),
+    sortOrder: safeInt(b.sort_order, 0)
+  };
+}
+
+function mapSmsLog(s) {
+  return {
+    id: String(s.id ?? ""),
+    provider: String(s.provider ?? ""),
+    sender: String(s.sender ?? ""),
+    trxId: String(s.trx_id ?? ""),
+    amountBdt: safeNum(s.amount_bdt, 0),
+    rawTimestampMs: safeInt(s.raw_timestamp_ms, 0),
+    consumed: safeBool(s.consumed),
+    matchedUid: s.matched_uid ? String(s.matched_uid) : null,
+    matchedRef: s.matched_ref ? String(s.matched_ref) : null,
+    createdAtIso: String(s.created_at_iso ?? "")
+  };
+}
+
+function mapGig(g) {
+  return {
+    id: String(g.id ?? ""),
+    sellerUid: String(g.seller_uid ?? ""),
+    sellerName: String(g.seller_name ?? ""),
+    title: String(g.title ?? ""),
+    description: String(g.description ?? ""),
+    category: String(g.category || "General"),
+    priceBdt: safeNum(g.price_bdt, 0),
+    deliveryDays: safeInt(g.delivery_days, 3),
+    thumbnailUrl: g.thumbnail_url ? String(g.thumbnail_url) : null,
+    status: String(g.status || "ACTIVE"),
+    createdAtIso: String(g.created_at_iso ?? "")
+  };
+}
+
+function mapFreelanceOrder(o) {
+  return {
+    id: String(o.id ?? ""),
+    gigId: String(o.gig_id ?? ""),
+    gigTitle: String(o.gig_title ?? ""),
+    buyerUid: String(o.buyer_uid ?? ""),
+    buyerName: String(o.buyer_name ?? ""),
+    sellerUid: String(o.seller_uid ?? ""),
+    sellerName: String(o.seller_name ?? ""),
+    requirementsNote: String(o.requirements_note ?? ""),
+    deliveryNote: String(o.delivery_note ?? ""),
+    escrowAmountBdt: safeNum(o.escrow_amount_bdt, 0),
+    status: String(o.status || "ACTIVE"),
+    createdAtIso: String(o.created_at_iso ?? ""),
+    updatedAtIso: String(o.updated_at_iso ?? "")
+  };
+}
+
+function mapCourse(c, purchasedSet = new Set(), actorUid = "") {
+  const isOwner = actorUid && c.creator_uid === actorUid;
+  const isPurchased = purchasedSet.has(c.id) || isOwner;
+  return {
+    id: String(c.id ?? ""),
+    creatorUid: String(c.creator_uid ?? ""),
+    creatorName: String(c.creator_name ?? ""),
+    title: String(c.title ?? ""),
+    description: String(c.description ?? ""),
+    videoUrl: isPurchased ? String(c.video_url ?? "") : "",
+    thumbnailUrl: c.thumbnail_url ? String(c.thumbnail_url) : null,
+    creatorPriceBdt: safeNum(c.creator_price_bdt, 0),
+    buyerPriceBdt: safeNum(c.buyer_price_bdt, 0),
+    isPurchased,
+    createdAtIso: String(c.created_at_iso ?? "")
+  };
+}
+
+// --- KYC Endpoints ---
+
+async function handleGetMyKyc(actor, env) {
+  const row = await safeFirst(env, "SELECT * FROM kyc_requests WHERE uid = ? ORDER BY created_at_iso DESC LIMIT 1", [actor.uid]);
+  return json({
+    success: true,
+    data: {
+      kycStatus: normalizeEnum(actor.kyc_status, ["NONE", "PENDING", "VERIFIED", "REJECTED"], "NONE"),
+      request: row ? mapKycRequest({ ...row, user_name: actor.name }) : null
+    }
+  });
+}
+
+async function handleSubmitKyc(actor, request, env) {
+  if (actor.kyc_status === "VERIFIED") {
+    return json({ success: false, message: "Your account is already KYC Verified." }, 400);
+  }
+  const b = await readJson(request);
+  const docType = String(b.docType || "").trim();
+  const frontUrl = String(b.frontPhotoUrl || "").trim();
+  const backUrl = String(b.backPhotoUrl || "").trim();
+  const selfieUrl = String(b.selfiePhotoUrl || "").trim();
+  const otpPhone = String(b.otpPhone || "").trim();
+  if (!docType || !frontUrl || !backUrl || !selfieUrl || !otpPhone) {
+    return json({ success: false, message: "Please upload front photo, back photo, recent photo, document type, and OTP phone number." }, 400);
+  }
+  const rates = await getSettingJson(env, "rates_config", { kycFeeBdt: 10.0 });
+  const fee = safeNum(rates.kycFeeBdt, 10.0);
+  if (safeNum(actor.balance_bdt, 0) < fee) {
+    return json({ success: false, message: `Insufficient balance (${fee.toFixed(0)} BDT required). Please deposit first.` }, 400);
+  }
+  const id = `kyc_${crypto.randomUUID().slice(0, 10)}`;
+  const now = nowIso();
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ?, kyc_status = 'PENDING' WHERE uid = ?").bind(fee, actor.uid).run();
+  await env.DB.prepare(`
+    INSERT INTO kyc_requests (id, uid, doc_type, front_photo_url, back_photo_url, selfie_photo_url, otp_phone, status, fee_bdt, fee_tx_ref, created_at_iso, updated_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)
+  `).bind(id, actor.uid, docType, frontUrl, backUrl, selfieUrl, otpPhone, fee, id, now, now).run();
+  await insertTx(env, actor.uid, "KYC_FEE", `KYC Verification Fee (${docType})`, fee, false, 0);
+  await addCompanyProfit(env, "kycFeesBdt", fee);
+  const saved = await safeFirst(env, "SELECT * FROM kyc_requests WHERE id = ?", [id]);
+  return json({
+    success: true,
+    message: "KYC is waiting for approval, Once Approved you will notified. N:B - please Verify OTP for confirmation",
+    data: mapKycRequest({ ...saved, user_name: actor.name })
+  });
+}
+
+async function handleVerifyKycOtp(actor, request, env) {
+  const { otpCode } = await readJson(request);
+  const clean = String(otpCode || "").trim();
+  if (!/^\d{5}$/.test(clean)) {
+    return json({ success: false, message: "Please enter the valid 5-digit OTP sent by Admin." }, 400);
+  }
+  const req = await safeFirst(env, "SELECT * FROM kyc_requests WHERE uid = ? ORDER BY created_at_iso DESC LIMIT 1", [actor.uid]);
+  if (!req) return json({ success: false, message: "No KYC request found." }, 404);
+  if (req.status === "VERIFIED") return json({ success: true, message: "KYC already verified." });
+  if (!req.admin_otp_code || String(req.admin_otp_code).trim() !== clean) {
+    return json({ success: false, message: "Invalid OTP code. Please check the 5-digit OTP sent to your phone." }, 400);
+  }
+  await env.DB.batch([
+    env.DB.prepare("UPDATE kyc_requests SET status = 'VERIFIED', updated_at_iso = ? WHERE id = ?").bind(nowIso(), req.id),
+    env.DB.prepare("UPDATE users SET kyc_status = 'VERIFIED', has_blue_verify_badge = 1 WHERE uid = ?").bind(actor.uid)
+  ]);
+  await createNotification(env, actor.uid, "KYC Verified", "Your identity verification is now complete.", "KYC_VERIFIED", req.id);
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, message: "KYC Verified successfully!", data: mapUser(updated) });
+}
+
+async function handleAdminListKyc(env) {
+  const rows = await safeSelect(
+    env,
+    "SELECT k.*, COALESCE(u.name, '') AS user_name FROM kyc_requests k LEFT JOIN users u ON k.uid = u.uid ORDER BY k.created_at_iso DESC LIMIT 150"
+  );
+  return json({ success: true, data: rows.map(mapKycRequest) });
+}
+
+async function handleAdminReviewKyc(actor, request, env) {
+  const b = await readJson(request);
+  const req = await safeFirst(env, "SELECT * FROM kyc_requests WHERE id = ?", [b.requestId || b.targetId]);
+  if (!req) return json({ success: false, message: "KYC request not found." }, 404);
+  const action = String(b.action || "").toUpperCase();
+  if (action === "REJECT") {
+    const reason = String(b.reason || "Documents could not be verified").trim();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE kyc_requests SET status = 'REJECTED', rejection_reason = ?, updated_at_iso = ? WHERE id = ?").bind(reason, nowIso(), req.id),
+      env.DB.prepare("UPDATE users SET kyc_status = 'REJECTED' WHERE uid = ?").bind(req.uid)
+    ]);
+    await createNotification(env, req.uid, "KYC Rejected", `Reason: ${reason}`, "KYC_REJECTED", req.id);
+    await logAudit(env, actor, "KYC_REJECT", req.uid, reason);
+    return json({ success: true, message: "KYC rejected." });
+  }
+  const otp = String(b.otpCode || "").trim();
+  if (!/^\d{5}$/.test(otp)) {
+    return json({ success: false, message: "Please enter a 5-digit numeric OTP to send to the user." }, 400);
+  }
+  await env.DB.prepare("UPDATE kyc_requests SET admin_otp_code = ?, status = 'PENDING', updated_at_iso = ? WHERE id = ?")
+    .bind(otp, nowIso(), req.id).run();
+  await createNotification(env, req.uid, "KYC OTP Ready", "Admin has prepared your 5-digit verification OTP. Please check your phone and enter it in Settings → KYC.", "KYC_OTP", req.id);
+  await logAudit(env, actor, "KYC_SET_OTP", req.uid, "Set 5-digit KYC OTP");
+  return json({ success: true, message: "5-digit OTP saved. Send it to the user's phone number manually." });
+}
+
+// --- Unique UID Marketplace ---
+
+async function handleCheckUniqueUid(url, env) {
+  const candidate = String(url.searchParams.get("uid") || "").trim();
+  if (!/^\d{4,12}$/.test(candidate)) {
+    return json({ success: true, data: { uid: candidate, available: false, priceBdt: 150.0, message: "Enter 4 to 12 digits only." } });
+  }
+  const exists = await safeFirst(env, "SELECT 1 FROM users WHERE uid = ?", [candidate]);
+  const rates = await getSettingJson(env, "rates_config", { customUidFeeBdt: 150.0 });
+  const priceBdt = safeNum(rates.customUidFeeBdt, 150.0);
+  return json({
+    success: true,
+    data: {
+      uid: candidate,
+      available: !exists,
+      priceBdt,
+      message: exists ? "This UID is already taken. Try another!" : "Available! Make it yours now."
+    }
+  });
+}
+
+async function handlePurchaseUniqueUid(actor, request, env) {
+  const { newUid } = await readJson(request);
+  const candidate = String(newUid || "").trim();
+  if (!/^\d{4,12}$/.test(candidate)) {
+    return json({ success: false, message: "UID must contain 4 to 12 digits." }, 400);
+  }
+  const exists = await safeFirst(env, "SELECT 1 FROM users WHERE uid = ?", [candidate]);
+  if (exists) return json({ success: false, message: "This UID is already taken." }, 409);
+
+  const rates = await getSettingJson(env, "rates_config", { customUidFeeBdt: 150.0 });
+  const fee = safeNum(rates.customUidFeeBdt, 150.0);
+  if (safeNum(actor.balance_bdt, 0) < fee) {
+    return json({ success: false, message: `Insufficient balance (৳${fee.toFixed(2)} needed).` }, 400);
+  }
+  const oldUid = actor.uid;
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(fee, oldUid).run();
+  await migrateUidAtomically(env, oldUid, candidate);
+  await env.DB.prepare("INSERT INTO uid_migrations (id, old_uid, new_uid, fee_bdt, payment_ref, created_at_iso) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(`uidm_${crypto.randomUUID().slice(0, 10)}`, oldUid, candidate, fee, "WALLET", nowIso()).run();
+  await insertTx(env, candidate, "UNIQUE_UID", `Custom UID Upgrade (${oldUid} → ${candidate})`, fee, false, 0);
+  await addCompanyProfit(env, "customUidFeesBdt", fee);
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(candidate).first();
+  return json({ success: true, message: `Congratulations! Your new UID is ${candidate}.`, data: mapUser(updated) });
+}
+
+// --- Local Automated Payments & Admin-Only SMS Ledger ---
+
+async function handleGetLocalPaymentBanks(env) {
+  const rows = await safeSelect(env, "SELECT * FROM local_payment_banks WHERE active = 1 ORDER BY sort_order ASC, name ASC");
+  return json({ success: true, data: rows.map(mapLocalBank) });
+}
+
+async function handleVerifyLocalPayment(actor, request, env) {
+  const b = await readJson(request);
+  const trxId = String(b.trxId || "").trim().toUpperCase();
+  const baseAmount = safeNum(b.amountBdt, 0);
+  const rates = await getSettingJson(env, "rates_config", { localPaymentFlatFeeBdt: 5.0 });
+  const flatFee = safeNum(rates.localPaymentFlatFeeBdt, 5.0);
+  if (!trxId || baseAmount <= 0) {
+    return json({ success: false, message: "Valid TrxID and amount are required." }, 400);
+  }
+  const sms = await safeFirst(env, "SELECT * FROM sms_payment_logs WHERE UPPER(trx_id) = ?", [trxId]);
+  if (!sms) {
+    return json({ success: false, message: "Transaction ID not found yet. Please wait a moment after sending money and try again." }, 404);
+  }
+  if (safeBool(sms.consumed)) {
+    return json({ success: false, message: "This Transaction ID has already been used." }, 409);
+  }
+  const expectedTotal = baseAmount + flatFee;
+  if (safeNum(sms.amount_bdt, 0) + 0.01 < expectedTotal) {
+    return json({
+      success: false,
+      message: `Amount mismatch: Received ৳${safeNum(sms.amount_bdt, 0).toFixed(2)}, expected ৳${expectedTotal.toFixed(2)} (includes ৳${flatFee.toFixed(2)} fee).`
+    }, 400);
+  }
+  const claimRes = await env.DB.prepare(
+    "UPDATE sms_payment_logs SET consumed = 1, matched_uid = ?, matched_ref = ? WHERE id = ? AND consumed = 0"
+  ).bind(actor.uid, String(b.purpose || "DEPOSIT"), sms.id).run();
+  if (!claimRes?.meta?.changes) {
+    return json({ success: false, message: "This Transaction ID was already redeemed." }, 409);
+  }
+  const creditAmount = Math.max(0, safeNum(sms.amount_bdt, 0) - flatFee);
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(creditAmount, actor.uid).run();
+  await insertTx(env, actor.uid, "LOCAL_DEPOSIT", `Local Deposit via ${sms.provider} (${trxId})`, creditAmount, true, flatFee);
+  await addCompanyProfit(env, "localPaymentFeesBdt", flatFee);
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({
+    success: true,
+    message: `Payment verified! ৳${creditAmount.toFixed(2)} added to wallet (৳${flatFee.toFixed(2)} fee).`,
+    data: {
+      profile: mapUser(updated),
+      creditedBdt: creditAmount,
+      feeBdt: flatFee,
+      totalPaidBdt: safeNum(sms.amount_bdt, 0),
+      trxId,
+      provider: sms.provider
+    }
+  });
+}
+
+async function handleAdminIngestSmsPayment(actor, request, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
+  const b = await readJson(request);
+  const provider = String(b.provider || "UNKNOWN").trim().toUpperCase();
+  const sender = String(b.sender || "").trim();
+  const trxId = String(b.trxId || "").trim().toUpperCase();
+  const amount = safeNum(b.amountBdt, 0);
+  if (!trxId || amount <= 0) {
+    return json({ success: false, message: "Valid TrxID and positive amount are required." }, 400);
+  }
+  const id = `sms_${crypto.randomUUID().slice(0, 10)}`;
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO sms_payment_logs (id, provider, sender, trx_id, amount_bdt, raw_timestamp_ms, ingested_by_uid, consumed, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `).bind(id, provider, sender, trxId, amount, safeInt(b.rawTimestampMs, Date.now()), actor.uid, nowIso()).run();
+  return json({ success: true, message: "Payment SMS ingested." });
+}
+
+async function handleAdminListSmsLogs(actor, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
+  const rows = await safeSelect(env, "SELECT * FROM sms_payment_logs ORDER BY created_at_iso DESC LIMIT 150");
+  return json({ success: true, data: rows.map(mapSmsLog) });
+}
+
+async function handleAdminUpsertLocalBank(actor, request, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
+  const b = await readJson(request);
+  const id = b.id || `lp_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare(`
+    INSERT INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider_key=excluded.provider_key, account_number=excluded.account_number,
+    instructions=excluded.instructions, logo_url=excluded.logo_url, card_color_hex=excluded.card_color_hex,
+    button_color_hex=excluded.button_color_hex, active=excluded.active, sort_order=excluded.sort_order
+  `).bind(
+    id, String(b.name || "").trim(), String(b.providerKey || "BKASH").toUpperCase(),
+    String(b.accountNumber || "").trim(), String(b.instructions || "").trim(), bVal(b.logoUrl),
+    String(b.cardColorHex || "#E2136E"), String(b.buttonColorHex || "#E2136E"),
+    b.active === false ? 0 : 1, safeInt(b.sortOrder, 0)
+  ).run();
+  const saved = await safeFirst(env, "SELECT * FROM local_payment_banks WHERE id = ?", [id]);
+  return json({ success: true, data: mapLocalBank(saved) });
+}
+
+async function handleAdminDeleteLocalBank(actor, id, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
+  await env.DB.prepare("DELETE FROM local_payment_banks WHERE id = ?").bind(id).run();
+  return json({ success: true, message: "Deleted" });
+}
+
+// --- Freelancing Gigs & Escrow Orders ---
+
+async function handleGetFreelanceGigs(url, env) {
+  const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
+  const rows = q
+    ? await safeSelect(env, "SELECT * FROM freelance_gigs WHERE status = 'ACTIVE' AND (LOWER(title) LIKE ? OR LOWER(description) LIKE ?) ORDER BY created_at_ms DESC", [`%${q}%`, `%${q}%`])
+    : await safeSelect(env, "SELECT * FROM freelance_gigs WHERE status = 'ACTIVE' ORDER BY created_at_ms DESC LIMIT 100");
+  return json({ success: true, data: rows.map(mapGig) });
+}
+
+async function handleGetMyFreelanceGigs(actor, env) {
+  const rows = await safeSelect(env, "SELECT * FROM freelance_gigs WHERE seller_uid = ? ORDER BY created_at_ms DESC", [actor.uid]);
+  return json({ success: true, data: rows.map(mapGig) });
+}
+
+async function handleCreateFreelanceGig(actor, request, env) {
+  if (actor.kyc_status !== "VERIFIED") {
+    return json({ success: false, message: "KYC Verification is required before posting a gig." }, 403);
+  }
+  const b = await readJson(request);
+  const price = safeNum(b.priceBdt, 0);
+  if (!b.title || !b.description || price <= 0) {
+    return json({ success: false, message: "Title, description, and valid price are required." }, 400);
+  }
+  const id = `gig_${crypto.randomUUID().slice(0, 10)}`;
+  await env.DB.prepare(`
+    INSERT INTO freelance_gigs (id, seller_uid, seller_name, title, description, category, price_bdt, delivery_days, thumbnail_url, status, created_at_iso, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+  `).bind(id, actor.uid, actor.name || "Seller", String(b.title).trim(), String(b.description).trim(), String(b.category || "General"), price, Math.max(1, safeInt(b.deliveryDays, 3)), bVal(b.thumbnailUrl), nowIso(), Date.now()).run();
+  const saved = await safeFirst(env, "SELECT * FROM freelance_gigs WHERE id = ?", [id]);
+  return json({ success: true, data: mapGig(saved) });
+}
+
+async function handleDeleteFreelanceGig(actor, gigId, env) {
+  const gig = await safeFirst(env, "SELECT * FROM freelance_gigs WHERE id = ?", [gigId]);
+  if (!gig) return json({ success: false, message: "Gig not found." }, 404);
+  if (gig.seller_uid !== actor.uid && actor.role !== "SUPER_ADMIN" && actor.role !== "ADMIN") return forbidden();
+  await env.DB.prepare("DELETE FROM freelance_gigs WHERE id = ?").bind(gigId).run();
+  return json({ success: true, message: "Gig deleted." });
+}
+
+async function handleCreateFreelanceOrder(actor, request, env) {
+  const b = await readJson(request);
+  const gig = await safeFirst(env, "SELECT * FROM freelance_gigs WHERE id = ? AND status = 'ACTIVE'", [b.gigId]);
+  if (!gig) return json({ success: false, message: "Gig not found." }, 404);
+  if (gig.seller_uid === actor.uid) return json({ success: false, message: "You cannot order your own gig." }, 400);
+  const amount = safeNum(gig.price_bdt, 0);
+  if (safeNum(actor.balance_bdt, 0) < amount) {
+    return json({ success: false, message: `Insufficient balance (৳${amount.toFixed(2)} needed).` }, 400);
+  }
+  const id = `ford_${crypto.randomUUID().slice(0, 10)}`;
+  const now = nowIso();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ?, locked_escrow_bdt = locked_escrow_bdt + ? WHERE uid = ?").bind(amount, amount, actor.uid),
+    env.DB.prepare(`
+      INSERT INTO freelance_orders (id, gig_id, gig_title, buyer_uid, buyer_name, seller_uid, seller_name, requirements_note, delivery_note, escrow_amount_bdt, status, created_at_iso, updated_at_iso)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'ACTIVE', ?, ?)
+    `).bind(id, gig.id, gig.title, actor.uid, actor.name || "Buyer", gig.seller_uid, gig.seller_name || "Seller", String(b.requirementsNote || "").trim(), amount, now, now)
+  ]);
+  await insertTx(env, actor.uid, "ESCROW_LOCK", `Escrow Locked: ${gig.title}`, amount, false, 0, "LOCKED", id);
+  await createNotification(env, gig.seller_uid, "New Freelance Order", `${actor.name} ordered '${gig.title}' (৳${amount.toFixed(2)} held in escrow).`, "FREELANCE_ORDER", id);
+  const saved = await safeFirst(env, "SELECT * FROM freelance_orders WHERE id = ?", [id]);
+  return json({ success: true, data: mapFreelanceOrder(saved) });
+}
+
+async function handleGetMyFreelanceOrders(actor, env) {
+  const rows = await safeSelect(
+    env,
+    "SELECT * FROM freelance_orders WHERE buyer_uid = ? OR seller_uid = ? ORDER BY created_at_iso DESC",
+    [actor.uid, actor.uid]
+  );
+  return json({ success: true, data: rows.map(mapFreelanceOrder) });
+}
+
+async function handleDeliverFreelanceOrder(actor, request, env) {
+  const { orderId, deliveryNote } = await readJson(request);
+  const ord = await safeFirst(env, "SELECT * FROM freelance_orders WHERE id = ?", [orderId]);
+  if (!ord) return json({ success: false, message: "Order not found." }, 404);
+  if (ord.seller_uid !== actor.uid) return forbidden();
+  if (ord.status !== "ACTIVE") return json({ success: false, message: "Order cannot be delivered in its current state." }, 400);
+  await env.DB.prepare("UPDATE freelance_orders SET status = 'DELIVERED', delivery_note = ?, updated_at_iso = ? WHERE id = ?")
+    .bind(String(deliveryNote || "Delivered").trim(), nowIso(), ord.id).run();
+  await createNotification(env, ord.buyer_uid, "Order Delivered", `Seller delivered '${ord.gig_title}'. Tap Order Received to release escrow.`, "FREELANCE_DELIVERED", ord.id);
+  return json({ success: true, message: "Order marked as Delivered." });
+}
+
+async function handleReceiveFreelanceOrder(actor, request, env) {
+  const { orderId } = await readJson(request);
+  const ord = await safeFirst(env, "SELECT * FROM freelance_orders WHERE id = ?", [orderId]);
+  if (!ord) return json({ success: false, message: "Order not found." }, 404);
+  if (ord.buyer_uid !== actor.uid) return forbidden();
+  if (!["ACTIVE", "DELIVERED"].includes(ord.status)) return json({ success: false, message: "Order already completed." }, 400);
+  const amount = safeNum(ord.escrow_amount_bdt, 0);
+  const upd = await env.DB.prepare("UPDATE freelance_orders SET status = 'RECEIVED', updated_at_iso = ? WHERE id = ? AND status IN ('ACTIVE', 'DELIVERED')")
+    .bind(nowIso(), ord.id).run();
+  if (!upd?.meta?.changes) return json({ success: false, message: "Order already completed." }, 400);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET locked_escrow_bdt = MAX(0, locked_escrow_bdt - ?) WHERE uid = ?").bind(amount, ord.buyer_uid),
+    env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(amount, ord.seller_uid),
+    env.DB.prepare(`
+      UPDATE transactions SET status = 'COMPLETED'
+      WHERE uid = ? AND type = 'ESCROW_LOCK' AND status = 'LOCKED' AND (ref_id = ? OR ABS(amount_bdt - ?) < 0.01)
+    `).bind(ord.buyer_uid, ord.id, amount)
+  ]);
+  await insertTx(env, ord.seller_uid, "FREELANCE_EARNING", `Escrow Released: ${ord.gig_title}`, amount, true, 0, "COMPLETED", ord.id);
+  await createNotification(env, ord.seller_uid, "Escrow Released!", `Buyer confirmed '${ord.gig_title}'. ৳${amount.toFixed(2)} credited to your wallet.`, "FREELANCE_RELEASED", ord.id);
+  const updated = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first();
+  return json({ success: true, message: "Order received! Funds released to freelancer.", data: mapUser(updated) });
+}
+
+// --- Courses Marketplace (+10% Company Markup) ---
+
+async function handleGetCourses(actor, url, env) {
+  const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
+  const rows = q
+    ? await safeSelect(env, "SELECT * FROM courses WHERE status = 'ACTIVE' AND (LOWER(title) LIKE ? OR LOWER(description) LIKE ?) ORDER BY created_at_ms DESC", [`%${q}%`, `%${q}%`])
+    : await safeSelect(env, "SELECT * FROM courses WHERE status = 'ACTIVE' ORDER BY created_at_ms DESC LIMIT 100");
+  const boughtRows = await safeSelect(env, "SELECT course_id FROM course_purchases WHERE buyer_uid = ?", [actor.uid]);
+  const boughtSet = new Set(boughtRows.map(r => r.course_id));
+  return json({ success: true, data: rows.map(c => mapCourse(c, boughtSet, actor.uid)) });
+}
+
+async function handleGetMyCourses(actor, env) {
+  const rows = await safeSelect(env, "SELECT * FROM courses WHERE creator_uid = ? ORDER BY created_at_ms DESC", [actor.uid]);
+  const boughtSet = new Set(rows.map(r => r.id));
+  return json({ success: true, data: rows.map(c => mapCourse(c, boughtSet, actor.uid)) });
+}
+
+async function handleCreateCourse(actor, request, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  if (freshActor.kyc_status !== "VERIFIED") {
+    return json({ success: false, message: "KYC Verification is required to post a course." }, 403);
+  }
+  if (!["STANDARD", "PREMIUM"].includes(freshActor.active_plan) || safeBool(freshActor.plan_expired)) {
+    return json({ success: false, message: "Standard or Premium Plan is required to post a course." }, 403);
+  }
+  const b = await readJson(request);
+  const creatorPrice = safeNum(b.priceBdt, 0);
+  if (!b.title || !b.description || !b.videoUrl || creatorPrice <= 0) {
+    return json({ success: false, message: "Title, description, video, and price are required." }, 400);
+  }
+  const buyerPrice = Math.round(creatorPrice * 1.10 * 100) / 100;
+  const id = `crs_${crypto.randomUUID().slice(0, 10)}`;
+  await env.DB.prepare(`
+    INSERT INTO courses (id, creator_uid, creator_name, title, description, video_url, thumbnail_url, creator_price_bdt, buyer_price_bdt, status, created_at_iso, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+  `).bind(id, freshActor.uid, freshActor.name || "Instructor", String(b.title).trim(), String(b.description).trim(), String(b.videoUrl).trim(), bVal(b.thumbnailUrl), creatorPrice, buyerPrice, nowIso(), Date.now()).run();
+  const saved = await safeFirst(env, "SELECT * FROM courses WHERE id = ?", [id]);
+  return json({ success: true, data: mapCourse(saved, new Set([id]), freshActor.uid) });
+}
+
+async function handleDeleteCourse(actor, courseId, env) {
+  const c = await safeFirst(env, "SELECT * FROM courses WHERE id = ?", [courseId]);
+  if (!c) return json({ success: false, message: "Course not found." }, 404);
+  if (c.creator_uid !== actor.uid && actor.role !== "SUPER_ADMIN" && actor.role !== "ADMIN") return forbidden();
+  await env.DB.prepare("DELETE FROM courses WHERE id = ?").bind(courseId).run();
+  return json({ success: true, message: "Course deleted." });
+}
+
+async function handlePurchaseCourse(actor, request, env) {
+  const freshActor = await enforcePlanLifecycle(env, actor);
+  if (freshActor.active_plan === "NONE" || safeBool(freshActor.plan_expired)) {
+    return json({ success: false, message: "Basic Plan or higher is required to explore and buy courses." }, 403);
+  }
+  const { courseId } = await readJson(request);
+  const c = await safeFirst(env, "SELECT * FROM courses WHERE id = ?", [courseId]);
+  if (!c) return json({ success: false, message: "Course not found." }, 404);
+  if (c.creator_uid === freshActor.uid) {
+    return json({ success: true, message: "You own this course.", data: mapCourse(c, new Set([c.id]), freshActor.uid) });
+  }
+  const already = await safeFirst(env, "SELECT 1 FROM course_purchases WHERE course_id = ? AND buyer_uid = ?", [c.id, freshActor.uid]);
+  if (already) {
+    return json({ success: true, message: "Already purchased.", data: mapCourse(c, new Set([c.id]), freshActor.uid) });
+  }
+  const total = safeNum(c.buyer_price_bdt, 0);
+  const creatorPayout = safeNum(c.creator_price_bdt, 0);
+  const platformFee = Math.max(0, Math.round((total - creatorPayout) * 100) / 100);
+  if (safeNum(freshActor.balance_bdt, 0) < total) {
+    return json({ success: false, message: `Insufficient balance (৳${total.toFixed(2)} needed).` }, 400);
+  }
+  const pid = `cp_${crypto.randomUUID().slice(0, 10)}`;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(total, freshActor.uid),
+    env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(creatorPayout, c.creator_uid),
+    env.DB.prepare("INSERT INTO course_purchases (id, course_id, buyer_uid, creator_uid, creator_payout_bdt, platform_fee_bdt, paid_total_bdt, created_at_iso) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(pid, c.id, freshActor.uid, c.creator_uid, creatorPayout, platformFee, total, nowIso())
+  ]);
+  await insertTx(env, freshActor.uid, "COURSE_BUY", `Purchased Course: ${c.title}`, total, false, 0);
+  await insertTx(env, c.creator_uid, "COURSE_SALE", `Course Sale: ${c.title}`, creatorPayout, true, 0);
+  await addCompanyProfit(env, "courseFeesBdt", platformFee);
+  return json({ success: true, message: "Course unlocked! You can now watch or download.", data: mapCourse(c, new Set([c.id]), freshActor.uid) });
+}
+
+// --- Admin Daily Quiz, Operators, Games, Team Delete, Company Profit ---
+
+async function handleAdminListLocalBanks(actor, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
+  const rows = await safeSelect(env, "SELECT * FROM local_payment_banks ORDER BY sort_order ASC, name ASC");
+  return json({ success: true, data: rows.map(mapLocalBank) });
+}
+
+function mapRoastingSubmission(r) {
+  return {
+    id: String(r.id ?? ""),
+    uid: String(r.uid ?? ""),
+    userName: String(r.user_name ?? ""),
+    planTier: String(r.plan_tier || "NONE"),
+    commentText: String(r.comment_text ?? ""),
+    rewardBdt: safeNum(r.reward_bdt, 1.0),
+    status: normalizeEnum(r.status, ["PENDING", "APPROVED", "REJECTED"], "PENDING"),
+    dateKey: String(r.date_key ?? ""),
+    createdAtIso: String(r.created_at_iso ?? "")
+  };
+}
+
+async function handleGetCurrentRoasting(actor, env) {
+  const cfg = await getSettingJson(env, "roasting_campaign", {
+    title: "Daily Roasting Campaign",
+    promptText: "Drop your funniest roast or witty comment on today's featured photo!",
+    imageUrl: "",
+    active: true,
+    rewardBdt: 1.0
+  });
+  const todayKey = nowIso().slice(0, 10);
+  const todaySub = await safeFirst(
+    env,
+    "SELECT 1 FROM roasting_submissions WHERE uid = ? AND date_key = ?",
+    [actor.uid, todayKey]
+  );
+  const myRows = await safeSelect(
+    env,
+    "SELECT r.*, ? AS user_name, ? AS plan_tier FROM roasting_submissions r WHERE r.uid = ? ORDER BY r.created_at_ms DESC LIMIT 30",
+    [actor.name || actor.uid, actor.active_plan || "NONE", actor.uid]
+  );
+  return json({
+    success: true,
+    data: {
+      config: {
+        title: String(cfg.title || "Daily Roasting Campaign"),
+        promptText: String(cfg.promptText || ""),
+        imageUrl: String(cfg.imageUrl || ""),
+        active: cfg.active !== false,
+        rewardBdt: safeNum(cfg.rewardBdt, 1.0)
+      },
+      submittedToday: Boolean(todaySub),
+      mySubmissions: myRows.map(mapRoastingSubmission)
+    }
+  });
+}
+
+async function handleSubmitRoasting(actor, request, env) {
+  const gate = await requireActivePlan(env, actor);
+  if (gate.error) return gate.error;
+  const freshActor = gate.user;
+  const cfg = await getSettingJson(env, "roasting_campaign", {
+    title: "Daily Roasting Campaign",
+    promptText: "",
+    imageUrl: "",
+    active: true,
+    rewardBdt: 1.0
+  });
+  if (cfg.active === false) {
+    return json({ success: false, message: "Roasting Campaign is currently paused by Admin." }, 400);
+  }
+  const b = await readJson(request);
+  const commentText = String(b.commentText || "").trim();
+  if (commentText.length < 4) {
+    return json({ success: false, message: "Please write a comment (at least 4 characters)." }, 400);
+  }
+  const todayKey = nowIso().slice(0, 10);
+  const existing = await safeFirst(
+    env,
+    "SELECT 1 FROM roasting_submissions WHERE uid = ? AND date_key = ?",
+    [freshActor.uid, todayKey]
+  );
+  if (existing) {
+    return json({ success: false, message: "You have already submitted today's Roasting comment. Come back tomorrow!" }, 400);
+  }
+  const id = `rst_${crypto.randomUUID().slice(0, 10)}`;
+  const nowMs = Date.now();
+  const iso = nowIso();
+  const reward = safeNum(cfg.rewardBdt, 1.0);
+  const campaignId = String(cfg.campaignId || "rc_default");
+  await env.DB.prepare(`
+    INSERT INTO roasting_submissions (id, campaign_id, uid, comment_text, reward_bdt, status, date_key, created_at_iso, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)
+  `).bind(id, campaignId, freshActor.uid, commentText, reward, todayKey, iso, nowMs).run();
+  const saved = await safeFirst(
+    env,
+    "SELECT r.*, ? AS user_name, ? AS plan_tier FROM roasting_submissions r WHERE r.id = ?",
+    [freshActor.name || freshActor.uid, freshActor.active_plan || "NONE", id]
+  );
+  return json({
+    success: true,
+    message: `Comment submitted for review (+৳${reward.toFixed(2)} upon approval).`,
+    data: mapRoastingSubmission(saved)
+  });
+}
+
+async function handleAdminUpsertRoastingConfig(actor, request, env) {
+  if (!permsAllowedRoasting(actor)) return forbidden();
+  const b = await readJson(request);
+  const payload = {
+    campaignId: String(b.campaignId || "rc_default").trim() || "rc_default",
+    title: String(b.title || "Daily Roasting Campaign").trim(),
+    promptText: String(b.promptText || "").trim(),
+    imageUrl: String(b.imageUrl || "").trim(),
+    active: b.active !== false,
+    rewardBdt: Math.max(0.1, safeNum(b.rewardBdt, 1.0)),
+    updatedAtIso: nowIso()
+  };
+  await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('roasting_campaign', ?)")
+    .bind(JSON.stringify(payload)).run();
+  await logAudit(env, actor, "UPSERT_ROASTING_CAMPAIGN", null, `Updated Roasting Campaign (${payload.active ? "Active" : "Paused"})`);
+  return json({ success: true, data: payload });
+}
+
+function permsAllowedRoasting(actor) {
+  const r = String(actor.role || "").toUpperCase();
+  return ["ADMIN", "SUPER_ADMIN", "MODERATOR"].includes(r);
+}
+
+async function handleAdminReviewRoasting(actor, request, env) {
+  if (!permsAllowedRoasting(actor)) return forbidden();
+  const b = await readJson(request);
+  const sub = await safeFirst(env, "SELECT * FROM roasting_submissions WHERE id = ?", [b.targetId]);
+  if (!sub) return json({ success: false, message: "Roasting submission not found." }, 404);
+  if (sub.status !== "PENDING") return json({ success: false, message: "Already reviewed." }, 400);
+  const nextStatus = String(b.status || "").toUpperCase() === "APPROVED" ? "APPROVED" : "REJECTED";
+  const upd = await env.DB.prepare("UPDATE roasting_submissions SET status = ? WHERE id = ? AND status = 'PENDING'")
+    .bind(nextStatus, sub.id).run();
+  if (!upd?.meta?.changes) return json({ success: false, message: "Already reviewed." }, 400);
+  const reward = safeNum(sub.reward_bdt, 1.0);
+  if (nextStatus === "APPROVED") {
+    await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?").bind(reward, sub.uid).run();
+    await insertTx(env, sub.uid, "ROASTING_CAMPAIGN", `Roasting Campaign Approved (+৳${reward.toFixed(2)})`, reward, true, 0, "COMPLETED", sub.id);
+    await createNotification(env, sub.uid, "Roasting Approved!", `Your Roasting Campaign comment was approved and +৳${reward.toFixed(2)} credited.`, "ROASTING_APPROVED", sub.id);
+  } else {
+    await createNotification(env, sub.uid, "Roasting Rejected", "Your Roasting Campaign submission was not approved.", "ROASTING_REJECTED", sub.id);
+  }
+  return json({ success: true, message: `Roasting submission ${nextStatus}.` });
+}
+
+async function handleAdminUpsertDailyQuiz(actor, request, env) {
+  if (!["ADMIN", "SUPER_ADMIN", "MODERATOR"].includes(actor.role)) return forbidden();
+  const b = await readJson(request);
+  const dateKey = String(b.dateKey || nowIso().slice(0, 10)).trim();
+  const questions = Array.isArray(b.questions) ? b.questions.slice(0, 12) : [];
+  if (questions.length !== 12) {
+    return json({ success: false, message: "Please provide all 12 questions with 4 answer options each." }, 400);
+  }
+  const rates = await getSettingJson(env, "rates_config", {});
+  const reward = safeNum(b.rewardBdt, safeNum(rates.quizRewardStandardBdt, 4.0));
+  if (b.basicRewardBdt != null || b.standardRewardBdt != null || b.premiumRewardBdt != null) {
+    if (b.basicRewardBdt != null) rates.quizRewardBasicBdt = safeNum(b.basicRewardBdt, 2.0);
+    if (b.standardRewardBdt != null) rates.quizRewardStandardBdt = safeNum(b.standardRewardBdt, 4.0);
+    if (b.premiumRewardBdt != null) rates.quizRewardPremiumBdt = safeNum(b.premiumRewardBdt, 6.0);
+    await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('rates_config', ?)")
+      .bind(JSON.stringify(rates)).run();
+  }
+  await env.DB.prepare(`
+    INSERT OR REPLACE INTO daily_quizzes (date_key, questions_json, reward_bdt, updated_by_uid, updated_at_iso)
+    VALUES (?, ?, ?, ?, ?)
+  `).bind(dateKey, JSON.stringify(questions), reward, actor.uid, nowIso()).run();
+  return json({ success: true, message: `12-question Daily Quiz saved for ${dateKey}.` });
+}
+
+async function handleGetDriveOperators(env) {
+  const rows = await safeSelect(env, "SELECT * FROM drive_operators WHERE active = 1 ORDER BY name ASC");
+  return json({ success: true, data: rows.map(o => ({ id: o.id, name: o.name, active: safeBool(o.active) })) });
+}
+
+async function handleAdminUpsertDriveOperator(actor, request, env) {
+  const b = await readJson(request);
+  const name = String(b.name || "").trim();
+  if (!name) return json({ success: false, message: "Operator name required." }, 400);
+  const id = b.id || `op_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare("INSERT OR REPLACE INTO drive_operators (id, name, active) VALUES (?, ?, ?)").bind(id, name, b.active === false ? 0 : 1).run();
+  return json({ success: true, data: { id, name, active: b.active !== false } });
+}
+
+async function handleAdminDeleteDriveOperator(actor, id, env) {
+  await env.DB.prepare("DELETE FROM drive_operators WHERE id = ?").bind(id).run();
+  return json({ success: true, message: "Deleted" });
+}
+
+async function handleGetTopUpGames(env) {
+  const rows = await safeSelect(env, "SELECT * FROM topup_games WHERE active = 1 ORDER BY name ASC");
+  return json({ success: true, data: rows.map(g => ({ id: g.id, name: g.name, unitLabel: g.unit_label, active: safeBool(g.active) })) });
+}
+
+async function handleAdminUpsertTopUpGame(actor, request, env) {
+  const b = await readJson(request);
+  const name = String(b.name || "").trim();
+  const unitLabel = String(b.unitLabel || "Diamonds").trim();
+  if (!name) return json({ success: false, message: "Game name required." }, 400);
+  const id = b.id || `game_${crypto.randomUUID().slice(0, 8)}`;
+  await env.DB.prepare("INSERT OR REPLACE INTO topup_games (id, name, unit_label, active) VALUES (?, ?, ?, ?)").bind(id, name, unitLabel, b.active === false ? 0 : 1).run();
+  return json({ success: true, data: { id, name, unitLabel, active: b.active !== false } });
+}
+
+async function handleAdminDeleteTopUpGame(actor, id, env) {
+  await env.DB.prepare("DELETE FROM topup_games WHERE id = ?").bind(id).run();
+  return json({ success: true, message: "Deleted" });
+}
+
+async function handleAdminDeleteTeam(actor, idOrName, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
+  const team = await safeFirst(env, "SELECT * FROM teams WHERE id = ? OR name = ?", [idOrName, idOrName]);
+  if (!team) return json({ success: false, message: "Team not found." }, 404);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET team_name = NULL WHERE team_name = ?").bind(team.name),
+    env.DB.prepare("DELETE FROM teams WHERE id = ?").bind(team.id)
+  ]);
+  await logAudit(env, actor, "DELETE_TEAM", null, `Deleted team: ${team.name}`);
+  return json({ success: true, message: `Team '${team.name}' deleted.` });
+}
+
+async function handleAdminSetCompanyProfit(actor, request, env) {
+  if (actor.role !== "SUPER_ADMIN") return forbidden();
+  const b = await readJson(request);
+  const nextTotal = safeNum(b.totalCompanyProfitBdt, 1500.0);
+  const cur = await getSettingJson(env, "company_profit", { totalCompanyProfitBdt: 1500.0 });
+  cur.totalCompanyProfitBdt = Math.max(0, nextTotal);
+  await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('company_profit', ?)")
+    .bind(JSON.stringify(cur)).run();
+  await logAudit(env, actor, "SET_COMPANY_PROFIT", null, `Set Company Profit to ${cur.totalCompanyProfitBdt}`);
+  return json({ success: true, data: cur });
+}
+
