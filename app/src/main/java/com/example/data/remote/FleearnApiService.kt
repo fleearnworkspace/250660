@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import com.example.core.payments.autopay.*
 import com.example.domain.model.*
 import okhttp3.RequestBody
 import retrofit2.Response
@@ -190,6 +191,12 @@ interface FleearnApiService {
 
     @POST("api/v1/payments/local/verify")
     suspend fun verifyLocalPayment(@Body body: VerifyLocalPaymentRequest): ApiResponse<LocalPaymentVerifyResult>
+
+    @POST("api/v1/autopay/requests")
+    suspend fun submitAutoPayRequest(@Body body: AutoPaySubmitRequest): ApiResponse<AutoPaySubmitResponse>
+
+    @GET("api/v1/autopay/requests/mine")
+    suspend fun getMyAutoPayRequests(): ApiResponse<List<AutoPayRequestItem>>
 
     // --- Freelancing Gigs, Escrow Orders & Courses ---
     @GET("api/v1/freelance/gigs")
@@ -578,6 +585,18 @@ interface FleearnApiService {
 
     @GET("api/v1/admin/sms-payment/logs")
     suspend fun getAdminSmsPaymentLogs(): ApiResponse<List<SmsPaymentLog>>
+
+    @GET("api/v1/admin/autopay/requests")
+    suspend fun getAdminAutoPayRequests(): ApiResponse<List<AutoPayRequestItem>>
+
+    @POST("api/v1/admin/autopay/requests/review")
+    suspend fun reviewAdminAutoPayRequest(@Body body: AutoPayAdminReviewRequest): ApiResponse<AutoPayRequestItem>
+
+    @GET("api/v1/admin/autopay/secret/status")
+    suspend fun getAdminAutoPaySecretStatus(): ApiResponse<AutoPaySecretStatus>
+
+    @POST("api/v1/admin/autopay/secret/rotate")
+    suspend fun rotateAdminAutoPaySecret(): ApiResponse<AutoPaySecretRotateResponse>
 
     @POST("api/v1/admin/local-banks/upsert")
     suspend fun upsertLocalPaymentBank(@Body body: UpsertLocalBankRequest): ApiResponse<LocalPaymentBank>

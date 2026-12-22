@@ -68,7 +68,10 @@ fun WinterlandsCheckoutScreen(
     isSubmitting: Boolean,
     onBack: () -> Unit,
     onCopyFeedback: (String) -> Unit,
-    onVerifyLocalPayment: (trxId: String, baseAmountBdt: Double, purpose: String) -> Unit
+    onVerifyLocalPayment: (trxId: String, baseAmountBdt: Double, purpose: String) -> Unit,
+    myPaymentRequests: List<com.example.core.payments.autopay.AutoPayRequestItem> = emptyList(),
+    onRefreshPaymentRequests: () -> Unit = {},
+    onSubmitAutoPayRequest: ((method: String, baseAmountBdt: Double, senderMobile: String, trxId: String, purpose: String) -> Unit)? = null
 ) {
     val requiresAmountStep = presetAmountBdt == null || presetAmountBdt <= 0.0
     var checkoutStep by remember(presetAmountBdt) { mutableIntStateOf(if (requiresAmountStep) 0 else 1) } // 0=Enter Amount, 1=Summary & Payment
@@ -85,6 +88,7 @@ fun WinterlandsCheckoutScreen(
         mutableStateOf(presetAmountBdt?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.0f", it) } ?: "")
     }
     var selectedBankId by remember(banks) { mutableStateOf(banks.firstOrNull()?.id ?: "") }
+    var senderMobileInput by remember { mutableStateOf("") }
     var trxIdInput by remember { mutableStateOf("") }
 
     // International card fields — strictly client-side only, NEVER transmitted or saved!
@@ -487,11 +491,26 @@ fun WinterlandsCheckoutScreen(
                                     Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Account Number", tint = btnTint)
                                 }
                             }
+                            val isAutoPaySupported = onSubmitAutoPayRequest != null &&
+                                selectedBank.providerKey.uppercase(Locale.US) in setOf("BKASH", "NAGAD", "UPAY", "ROCKET")
+                            if (isAutoPaySupported) {
+                                OutlinedTextField(
+                                    value = senderMobileInput,
+                                    onValueChange = { senderMobileInput = it.filter { ch -> ch.isDigit() || ch == '+' }.take(15) },
+                                    label = { Text("Your Sender Mobile Number") },
+                                    placeholder = { Text("e.g. 01712345678") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("local_pay_sender_mobile_input")
+                                )
+                            }
                             OutlinedTextField(
                                 value = trxIdInput,
                                 onValueChange = { trxIdInput = it.uppercase(Locale.US) },
-                                label = { Text("Transaction ID (TrxID)") },
-                                placeholder = { Text("e.g. BL78K2X9M1") },
+                                label = { Text("Transaction ID (TrxID / TxnID)") },
+                                placeholder = { Text("e.g. 9KD7A1B2C3") },
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -500,9 +519,21 @@ fun WinterlandsCheckoutScreen(
                             Spacer(Modifier.height(4.dp))
                             Button(
                                 onClick = {
-                                    onVerifyLocalPayment(trxIdInput.trim(), baseAmount, purposeLabel)
+                                    if (isAutoPaySupported) {
+                                        onSubmitAutoPayRequest?.invoke(
+                                            selectedBank.providerKey.uppercase(Locale.US),
+                                            baseAmount,
+                                            senderMobileInput.trim(),
+                                            trxIdInput.trim(),
+                                            purposeLabel
+                                        )
+                                        trxIdInput = ""
+                                    } else {
+                                        onVerifyLocalPayment(trxIdInput.trim(), baseAmount, purposeLabel)
+                                    }
                                 },
-                                enabled = !isSubmitting && baseAmount > 0 && trxIdInput.isNotBlank(),
+                                enabled = !isSubmitting && baseAmount > 0 && trxIdInput.isNotBlank() &&
+                                    (!isAutoPaySupported || senderMobileInput.filter(Char::isDigit).length >= 10),
                                 colors = ButtonDefaults.buttonColors(containerColor = btnTint, contentColor = Color.White),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
@@ -514,9 +545,107 @@ fun WinterlandsCheckoutScreen(
                                     CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                                 } else {
                                     Text(
-                                        text = "Verify & Pay ${String.format(Locale.US, "৳%.2f", totalWithFee)}",
+                                        text = if (isAutoPaySupported) {
+                                            "Submit & Auto-Verify ${String.format(Locale.US, "৳%.2f", totalWithFee)}"
+                                        } else {
+                                            "Verify & Pay ${String.format(Locale.US, "৳%.2f", totalWithFee)}"
+                                        },
                                         fontWeight = FontWeight.Bold
                                     )
+                                }
+                            }
+                            if (isAutoPaySupported) {
+                                Text(
+                                    text = "Your request is saved as PENDING and automatically verified once the official ${selectedBank.name} SMS is received.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (onSubmitAutoPayRequest != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, ext.glassBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "My Payment Requests (${myPaymentRequests.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                TextButton(
+                                    onClick = onRefreshPaymentRequests,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("local_pay_refresh_requests_btn")
+                                ) {
+                                    Text("Refresh")
+                                }
+                            }
+                            if (myPaymentRequests.isEmpty()) {
+                                Text(
+                                    text = "No submitted payment requests yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                myPaymentRequests.take(10).forEach { req ->
+                                    val badgeColor = when (req.status.uppercase(Locale.US)) {
+                                        "VERIFIED" -> ext.profitGreen
+                                        "REJECTED" -> MaterialTheme.colorScheme.error
+                                        else -> Color(0xFFF59E0B)
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${req.method} • ${req.trxId}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "৳${String.format(Locale.US, "%.2f", req.amountBdt)}" +
+                                                    (if (req.senderMobile.isNotBlank()) " • From ${req.senderMobile}" else "") +
+                                                    " • ${req.createdAtIso}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = badgeColor.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = req.status.uppercase(Locale.US),
+                                                color = badgeColor,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

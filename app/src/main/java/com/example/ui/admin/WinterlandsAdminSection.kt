@@ -1,12 +1,22 @@
 package com.example.ui.admin
 
 import android.Manifest
+import android.app.DownloadManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -14,14 +24,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Sms
+import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -32,6 +47,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.core.localization.formatMoney
@@ -40,13 +57,30 @@ import com.example.domain.logic.QuizBank
 import com.example.domain.model.*
 import com.example.ui.theme.FleearnMagentaBright
 import com.example.ui.theme.LocalFleearnColors
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun WinterlandsAdminControlsCard(
     dashboard: AdminDashboardResponse,
     adminSmsSyncEnabled: Boolean,
     onToggleAdminSmsSync: (Boolean) -> Unit,
+    smsSyncStatus: com.example.core.payments.SmsSyncStatus = com.example.core.payments.SmsSyncStatus(),
+    isSmsSyncRunning: Boolean = false,
+    onSyncSmsInboxNow: () -> Unit = {},
+    onIngestManualSms: (rawText: String, providerHint: String) -> Unit = { _, _ -> },
+    autoPayRequests: List<com.example.core.payments.autopay.AutoPayRequestItem> = emptyList(),
+    autoPaySecretStatus: com.example.core.payments.autopay.AutoPaySecretStatus = com.example.core.payments.autopay.AutoPaySecretStatus(),
+    autoPayDeviceSecretSaved: Boolean = false,
+    isAutoPayBusy: Boolean = false,
+    onRefreshAutoPay: () -> Unit = {},
+    onReviewAutoPayRequest: (requestId: String, action: String) -> Unit = { _, _ -> },
+    onRotateAndSaveAutoPaySecret: () -> Unit = {},
+    onSaveLocalAutoPaySecret: (String) -> Unit = {},
     onReviewKyc: (requestId: String, action: String, otpCode: String?, reason: String?) -> Unit,
     onUpsertLocalBank: (UpsertLocalBankRequest) -> Unit,
     onDeleteLocalBank: (String) -> Unit,
@@ -77,9 +111,16 @@ fun WinterlandsAdminControlsCard(
     val smsPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
-        val ok = grants[Manifest.permission.RECEIVE_SMS] == true || grants[Manifest.permission.READ_SMS] == true
-        onToggleAdminSmsSync(ok)
+        val hasReceive = grants[Manifest.permission.RECEIVE_SMS] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+        val hasRead = grants[Manifest.permission.READ_SMS] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+        onToggleAdminSmsSync(hasReceive || hasRead)
     }
+
+    var showManualSmsBox by remember { mutableStateOf(false) }
+    var manualSmsText by remember { mutableStateOf("") }
+    var manualSmsProvider by remember { mutableStateOf("BKASH") }
 
     var profitInput by remember(dashboard.companyProfit?.totalCompanyProfitBdt) {
         mutableStateOf(String.format(Locale.US, "%.2f", dashboard.companyProfit?.totalCompanyProfitBdt ?: 1500.0))
@@ -121,23 +162,35 @@ fun WinterlandsAdminControlsCard(
     }
 
     val otpDrafts = remember { mutableStateMapOf<String, String>() }
+    val rejectReasonDrafts = remember { mutableStateMapOf<String, String>() }
+    val coroutineScope = rememberCoroutineScope()
+    var previewPhoto by remember { mutableStateOf<Triple<String, String, String>?>(null) } // label, url, fileName
+    var downloadingPhotoUrl by remember { mutableStateOf<String?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
 
         // 1. Admin-Device-Only Automatic Payment SMS Sync
         AdminBox("Admin-Only Auto Payment SMS Reader") {
+            val hasReceivePerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+            val hasReadPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+            val lastSyncLabel = remember(smsSyncStatus.lastSyncTimeMs) {
+                if (smsSyncStatus.lastSyncTimeMs <= 0L) "Never"
+                else java.text.SimpleDateFormat("dd MMM, hh:mm:ss a", Locale.ENGLISH).format(java.util.Date(smsSyncStatus.lastSyncTimeMs))
+            }
+
             Text(
-                "Only this Admin device reads bKash (16247), Nagad (16167), Rocket (16216), Upay (16268), and Cellfin SMS logs to verify deposits automatically. Regular user devices never request SMS permissions.",
+                "Reads bKash (16247), Nagad (16167), Rocket/DBBL (16216), Upay (16268), and Cellfin/IBBL (16259) SMS automatically from both live broadcasts and inbox scans with an offline retry queue.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Sms, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Outlined.Sms, contentDescription = "SMS Auto Reader", tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
                     Text("Collect Payment SMS on This Device", fontWeight = FontWeight.SemiBold)
                 }
@@ -145,8 +198,7 @@ fun WinterlandsAdminControlsCard(
                     checked = adminSmsSyncEnabled,
                     onCheckedChange = { enable ->
                         if (enable) {
-                            val hasReceive = ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
-                            if (hasReceive) {
+                            if (hasReceivePerm && hasReadPerm) {
                                 onToggleAdminSmsSync(true)
                             } else {
                                 smsPermLauncher.launch(arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS))
@@ -158,12 +210,377 @@ fun WinterlandsAdminControlsCard(
                     modifier = Modifier.testTag("admin_sms_sync_switch")
                 )
             }
-            Text("Recent Ingested SMS Logs (${dashboard.smsPaymentLogs.size})", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-            dashboard.smsPaymentLogs.take(5).forEach { log ->
+
+            // Live Diagnostic Box
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, ext.glassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "RECEIVE_SMS: ${if (hasReceivePerm) "OK" else "OFF"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasReceivePerm) ext.profitGreen else MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            "• READ_SMS: ${if (hasReadPerm) "OK" else "OFF"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasReadPerm) ext.profitGreen else MaterialTheme.colorScheme.error
+                        )
+                        if (smsSyncStatus.pendingRetryCount > 0) {
+                            Text(
+                                "• Retry: ${smsSyncStatus.pendingRetryCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                    Text(
+                        "Last Sync: $lastSyncLabel • ${smsSyncStatus.lastResultMessage}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    smsSyncStatus.lastParsedSummary?.let { summary ->
+                        Text(
+                            "Last Parsed: $summary",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    smsSyncStatus.lastError?.let { err ->
+                        Text(
+                            "Issue: $err",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // Action Buttons: Scan Inbox Now / Permissions / Battery
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    enabled = !isSmsSyncRunning,
+                    onClick = {
+                        if (!hasReadPerm) {
+                            smsPermLauncher.launch(arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS))
+                        } else {
+                            onSyncSmsInboxNow()
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_sms_sync_now_btn")
+                ) {
+                    if (isSmsSyncRunning) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Syncing...")
+                    } else {
+                        Text(if (hasReadPerm) "Sync SMS Inbox Now" else "Grant SMS Permissions")
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }.onFailure {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_sms_battery_btn")
+                ) {
+                    Text("Battery")
+                }
+            }
+
+            // Optional Manual Paste SMS fallback
+            TextButton(
+                onClick = { showManualSmsBox = !showManualSmsBox },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("admin_sms_paste_toggle_btn")
+            ) {
+                Text(if (showManualSmsBox) "Hide Manual SMS Paste" else "Paste Payment SMS Manually")
+            }
+
+            if (showManualSmsBox) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("BKASH", "NAGAD", "ROCKET", "UPAY", "CELLFIN").forEach { p ->
+                            FilterChip(
+                                selected = manualSmsProvider == p,
+                                onClick = { manualSmsProvider = p },
+                                label = { Text(p, fontSize = 11.sp) },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = manualSmsText,
+                        onValueChange = { manualSmsText = it },
+                        label = { Text("Paste full bKash / Nagad / Rocket / Upay / Cellfin SMS") },
+                        minLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_sms_paste_input")
+                    )
+                    Button(
+                        enabled = !isSmsSyncRunning && manualSmsText.isNotBlank(),
+                        onClick = {
+                            onIngestManualSms(manualSmsText, manualSmsProvider)
+                            manualSmsText = ""
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_sms_paste_submit_btn")
+                    ) {
+                        Text("Parse & Upload SMS")
+                    }
+                }
+            }
+
+            Text(
+                "Recent Ingested SMS Logs (${dashboard.smsPaymentLogs.size})",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold
+            )
+            if (dashboard.smsPaymentLogs.isEmpty()) {
                 Text(
-                    "• ${log.provider} | ${log.trxId} | ৳${String.format(Locale.US, "%.2f", log.amountBdt)} | ${if (log.consumed) "USED (${log.matchedUid})" else "READY"}",
-                    style = MaterialTheme.typography.labelSmall
+                    "No payment SMS uploaded to server yet. Enable the switch and tap 'Sync SMS Inbox Now'.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            } else {
+                dashboard.smsPaymentLogs.take(15).forEach { log ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${log.provider} • ${log.trxId} • ৳${String.format(Locale.US, "%.2f", log.amountBdt)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "${log.sender.ifBlank { log.provider }} • ${log.createdAtIso}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (log.consumed) MaterialTheme.colorScheme.surfaceVariant else ext.profitGreen.copy(alpha = 0.16f)
+                        ) {
+                            Text(
+                                text = if (log.consumed) "USED" else "READY",
+                                color = if (log.consumed) MaterialTheme.colorScheme.onSurfaceVariant else ext.profitGreen,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            // Webhook Secret Key (X-SMS-Secret) for background SMS receiver
+            var showSecretPaste by remember { mutableStateOf(false) }
+            var secretPasteInput by remember { mutableStateOf("") }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, ext.glassBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Webhook Secret Key (X-SMS-Secret)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Server: ${if (autoPaySecretStatus.configured) "Configured" else "Not Set"}" +
+                            (if (autoPaySecretStatus.envConfigured) " (ENV)" else "") +
+                            " • This Device: ${if (autoPayDeviceSecretSaved) "Encrypted & Saved" else "Missing"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (autoPaySecretStatus.configured && autoPayDeviceSecretSaved) ext.profitGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !isAutoPayBusy,
+                            onClick = onRotateAndSaveAutoPaySecret,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_autopay_rotate_secret_btn")
+                        ) {
+                            Text(if (autoPayDeviceSecretSaved) "Rotate & Save Key" else "Generate & Save Key")
+                        }
+                        OutlinedButton(
+                            onClick = { showSecretPaste = !showSecretPaste },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_autopay_paste_secret_toggle")
+                        ) {
+                            Text(if (showSecretPaste) "Hide" else "Paste")
+                        }
+                    }
+                    if (showSecretPaste) {
+                        OutlinedTextField(
+                            value = secretPasteInput,
+                            onValueChange = { secretPasteInput = it },
+                            label = { Text("Paste SMS Webhook Secret") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                onSaveLocalAutoPaySecret(secretPasteInput.trim())
+                                secretPasteInput = ""
+                                showSecretPaste = false
+                            },
+                            enabled = secretPasteInput.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_autopay_save_local_secret_btn")
+                        ) {
+                            Text("Save Secret on This Device")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1b. AutoPay Payment Requests (Pending / Verified / Rejected)
+        AdminBox("AutoPay Payment Requests (${autoPayRequests.count { it.status.equals("PENDING", true) }} Pending)") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "Users submit method, amount, sender mobile, and TrxID. Verified automatically when the matching SMS arrives.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onRefreshAutoPay,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_autopay_refresh_btn")
+                ) {
+                    Text("Refresh")
+                }
+            }
+            if (autoPayRequests.isEmpty()) {
+                Text(
+                    "No AutoPay payment requests yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                autoPayRequests.take(25).forEach { req ->
+                    val statusUpper = req.status.uppercase(Locale.US)
+                    val badgeColor = when (statusUpper) {
+                        "VERIFIED" -> ext.profitGreen
+                        "REJECTED" -> MaterialTheme.colorScheme.error
+                        else -> androidx.compose.ui.graphics.Color(0xFFF59E0B)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, ext.glassBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${req.method} • ${req.trxId} • ৳${String.format(Locale.US, "%.2f", req.amountBdt)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        "User: ${req.userName.ifBlank { req.uid }} (${req.uid})" +
+                                            (if (req.senderMobile.isNotBlank()) " • From: ${req.senderMobile}" else "") +
+                                            " • ${req.createdAtIso}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = badgeColor.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = statusUpper,
+                                        color = badgeColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            if (statusUpper == "PENDING") {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        enabled = !isAutoPayBusy,
+                                        onClick = { onReviewAutoPayRequest(req.id, "APPROVE") },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_autopay_approve_${req.id}")
+                                    ) {
+                                        Text("Approve & Credit")
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isAutoPayBusy,
+                                        onClick = { onReviewAutoPayRequest(req.id, "REJECT") },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_autopay_reject_${req.id}")
+                                    ) {
+                                        Text("Reject")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -236,15 +653,72 @@ fun WinterlandsAdminControlsCard(
             } else {
                 dashboard.kycRequests.forEach { k ->
                     val otpDraft = otpDrafts[k.id] ?: k.adminOtpCode.orEmpty()
+                    val rejectDraft = rejectReasonDrafts[k.id] ?: "Documents unclear or invalid"
+                    val isVerified = k.status == "VERIFIED"
+                    val photoSlots = listOf(
+                        Triple("Front Photo", resolveKycMediaUrl(k.frontPhotoUrl), "kyc_${k.uid}_front.jpg"),
+                        Triple("Back Photo", resolveKycMediaUrl(k.backPhotoUrl), "kyc_${k.uid}_back.jpg"),
+                        Triple("Selfie", resolveKycMediaUrl(k.selfiePhotoUrl), "kyc_${k.uid}_selfie.jpg")
+                    )
+
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, ext.glassBorder),
+                        border = BorderStroke(1.dp, if (isVerified) ext.profitGreen.copy(alpha = 0.45f) else ext.glassBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("${k.userName} (${k.uid}) • ${k.status}", fontWeight = FontWeight.Bold)
-                            Text("Doc: ${k.docType}", style = MaterialTheme.typography.labelSmall)
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "${k.userName.ifBlank { "User" }} (${k.uid})",
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (isVerified) ext.profitGreen.copy(alpha = 0.16f) else FleearnMagentaBright.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = if (isVerified) "VERIFIED • SAVED" else k.status,
+                                        color = if (isVerified) ext.profitGreen else FleearnMagentaBright,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            Text(
+                                "Doc: ${k.docType} • Fee: ${formatMoney(k.feeBdt)} • ${k.createdAtIso}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (k.userMobile.isNotBlank() || k.userEmail.isNotBlank()) {
+                                Text(
+                                    buildString {
+                                        if (k.userMobile.isNotBlank()) append("Mobile: ${k.userMobile}")
+                                        if (k.userEmail.isNotBlank()) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append("Email: ${k.userEmail}")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            if (k.userAddress.isNotBlank()) {
+                                Text(
+                                    "Address: ${k.userAddress}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("OTP Phone: ${k.otpPhone}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                                 IconButton(
@@ -255,24 +729,168 @@ fun WinterlandsAdminControlsCard(
                                     modifier = Modifier.size(48.dp)
                                 ) { Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Phone") }
                             }
-                            if (k.status != "VERIFIED") {
+
+                            // Uploaded KYC Photos Preview & Download
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Submitted Photos (Tap to Zoom)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                TextButton(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            var savedCount = 0
+                                            photoSlots.forEach { (_, url, fileName) ->
+                                                if (url.isNotBlank() && downloadKycImageToDevice(context, url, fileName).isSuccess) {
+                                                    savedCount++
+                                                }
+                                            }
+                                            onCopyToast(
+                                                if (savedCount > 0) "Downloaded $savedCount KYC photo(s)"
+                                                else "Could not download KYC photos"
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("admin_kyc_download_all_${k.id}")
+                                ) {
+                                    Icon(Icons.Outlined.Download, contentDescription = "Download all KYC photos", modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Download All", fontSize = 12.sp)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                photoSlots.forEach { (label, photoUrl, fileName) ->
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(88.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surface)
+                                                .clickable(enabled = photoUrl.isNotBlank()) {
+                                                    previewPhoto = Triple(label, photoUrl, fileName)
+                                                }
+                                                .testTag("admin_kyc_preview_${k.id}_${label.lowercase().replace(" ", "_")}")
+                                        ) {
+                                            if (photoUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = photoUrl,
+                                                    contentDescription = "${k.userName} $label",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = Color.Black.copy(alpha = 0.55f),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.ZoomIn,
+                                                        contentDescription = "Zoom $label",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.padding(4.dp).size(14.dp)
+                                                    )
+                                                }
+                                            } else {
+                                                Text(
+                                                    "No photo",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.align(Alignment.Center)
+                                                )
+                                            }
+                                        }
+                                        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        OutlinedButton(
+                                            onClick = {
+                                                coroutineScope.launch {
+                                                    downloadingPhotoUrl = photoUrl
+                                                    val res = downloadKycImageToDevice(context, photoUrl, fileName)
+                                                    downloadingPhotoUrl = null
+                                                    onCopyToast(res.getOrElse { "Download failed: ${it.message}" })
+                                                }
+                                            },
+                                            enabled = photoUrl.isNotBlank() && downloadingPhotoUrl != photoUrl,
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_kyc_download_${k.id}_${label.lowercase().replace(" ", "_")}")
+                                        ) {
+                                            if (downloadingPhotoUrl == photoUrl) {
+                                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                            } else {
+                                                Icon(Icons.Outlined.Download, contentDescription = "Download $label", modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Save", fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!isVerified) {
+                                OutlinedTextField(
+                                    value = rejectDraft,
+                                    onValueChange = { rejectReasonDrafts[k.id] = it },
+                                    label = { Text("Rejection Reason (if rejecting)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onReviewKyc(k.id, "REJECT", null, rejectDraft.ifBlank { "Document unclear" })
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_kyc_reject_${k.id}")
+                                    ) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Reject and delete KYC", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reject & Delete", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = { onReviewKyc(k.id, "APPROVE", null, null) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_kyc_approve_${k.id}")
+                                    ) {
+                                        Icon(Icons.Outlined.CheckCircle, contentDescription = "Approve KYC", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Approve", fontSize = 12.sp)
+                                    }
+                                }
+
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedTextField(
                                         value = otpDraft,
                                         onValueChange = { otpDrafts[k.id] = it.filter { ch -> ch.isDigit() }.take(5) },
-                                        label = { Text("5-digit OTP") },
+                                        label = { Text("Optional 5-digit OTP") },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         singleLine = true,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Button(
+                                    OutlinedButton(
                                         onClick = { onReviewKyc(k.id, "SET_OTP", otpDraft, null) },
                                         enabled = otpDraft.length == 5,
-                                        modifier = Modifier.height(50.dp)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) { Text("Set OTP") }
-                                }
-                                TextButton(onClick = { onReviewKyc(k.id, "REJECT", null, "Document unclear") }) {
-                                    Text("Reject KYC", color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -663,6 +1281,86 @@ fun WinterlandsAdminControlsCard(
             }
         }
     }
+
+    previewPhoto?.let { (label, photoUrl, fileName) ->
+        Dialog(
+            onDismissRequest = { previewPhoto = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.94f),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            label,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(
+                            onClick = { previewPhoto = null },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Close preview", tint = Color.White)
+                        }
+                    }
+
+                    AsyncImage(
+                        model = photoUrl,
+                        contentDescription = label,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(vertical = 12.dp)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { previewPhoto = null },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            Text("Close", color = Color.White)
+                        }
+                        Button(
+                            onClick = {
+                                coroutineScope.launch {
+                                    downloadingPhotoUrl = photoUrl
+                                    val res = downloadKycImageToDevice(context, photoUrl, fileName)
+                                    downloadingPhotoUrl = null
+                                    onCopyToast(res.getOrElse { "Download failed: ${it.message}" })
+                                }
+                            },
+                            enabled = downloadingPhotoUrl != photoUrl,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            if (downloadingPhotoUrl == photoUrl) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Outlined.Download, contentDescription = "Download photo", modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Download")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -692,3 +1390,70 @@ private fun BankToggleRow(label: String, checked: Boolean, onChange: (Boolean) -
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
+
+private fun resolveKycMediaUrl(rawUrl: String): String {
+    val clean = rawUrl.trim()
+    if (clean.isBlank()) return ""
+    return if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+        clean
+    } else if (clean.startsWith("/")) {
+        "https://250660.fleearnworkspace.workers.dev$clean"
+    } else {
+        "https://250660.fleearnworkspace.workers.dev/$clean"
+    }
+}
+
+private suspend fun downloadKycImageToDevice(
+    context: Context,
+    imageUrl: String,
+    fileName: String
+): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+        val cleanUrl = resolveKycMediaUrl(imageUrl)
+        require(cleanUrl.isNotBlank()) { "Empty image URL" }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 20000
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("HTTP $code")
+            }
+            val contentType = conn.contentType?.substringBefore(";")?.trim()?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+            val bytes = conn.inputStream.use { it.readBytes() }
+            conn.disconnect()
+
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, contentType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/FleearnKYC")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("Unable to create MediaStore file")
+            resolver.openOutputStream(itemUri)?.use { out ->
+                out.write(bytes)
+            } ?: error("Unable to write image")
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(itemUri, values, null, null)
+            "Saved $fileName to Pictures/FleearnKYC"
+        } else {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                ?: error("DownloadManager unavailable")
+            val req = DownloadManager.Request(Uri.parse(cleanUrl)).apply {
+                setTitle(fileName)
+                setDescription("Downloading KYC photo")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+            }
+            dm.enqueue(req)
+            "Download started: $fileName"
+        }
+    }
+}
+

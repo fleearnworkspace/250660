@@ -140,7 +140,14 @@ data class FleearnUiState(
     val roastingCurrent: RoastingCurrentResponse? = null,
     val driveOperators: List<DriveOperator> = emptyList(),
     val topUpGames: List<TopUpGame> = emptyList(),
-    val winterlandsReceiptInfo: VerifiedWelcomeInfo? = null
+    val winterlandsReceiptInfo: VerifiedWelcomeInfo? = null,
+    val smsSyncStatus: com.example.core.payments.SmsSyncStatus = com.example.core.payments.SmsSyncStatus(),
+    val isSmsSyncRunning: Boolean = false,
+    val myAutoPayRequests: List<com.example.core.payments.autopay.AutoPayRequestItem> = emptyList(),
+    val adminAutoPayRequests: List<com.example.core.payments.autopay.AutoPayRequestItem> = emptyList(),
+    val autoPaySecretStatus: com.example.core.payments.autopay.AutoPaySecretStatus = com.example.core.payments.autopay.AutoPaySecretStatus(),
+    val autoPayDeviceSecretSaved: Boolean = false,
+    val isAutoPayBusy: Boolean = false
 ) {
     val language: AppLanguage get() = AppLanguage.fromCode(preferences.languageCode)
     val currency: AppCurrency get() = AppCurrency.fromCode(preferences.currencyCode)
@@ -359,6 +366,20 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                             _uiState.update { it.copy(incomingP2pCall = incomingP2p, incomingSfuCall = null) }
                         }
                     } else {
+                        if (
+                            (user.role == UserRole.ADMIN || user.role == UserRole.SUPER_ADMIN) &&
+                            _uiState.value.preferences.adminSmsSyncEnabled
+                        ) {
+                            val appCtx = getApplication<Application>()
+                            val smsRun = com.example.core.payments.SmsPaymentSyncEngine.syncInboxAndQueue(
+                                context = appCtx,
+                                tokenOverride = _uiState.value.preferences.authToken,
+                                roleOverride = user.role.name,
+                                maxMessages = 100,
+                                requireOptIn = true
+                            )
+                            _uiState.update { it.copy(smsSyncStatus = smsRun.status) }
+                        }
                         val adm = repository.fetchAdminDashboard()
                         if (adm is RepoResult.Success) {
                             _uiState.update {
@@ -1170,6 +1191,157 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 }
                 is RepoResult.Error -> _uiState.update { it.copy(isLoading = false, errorBanner = res.message) }
             }
+        }
+    }
+
+    fun loadMyAutoPayRequests() {
+        viewModelScope.launch {
+            when (val res = repository.getMyAutoPayRequests()) {
+                is RepoResult.Success -> _uiState.update { it.copy(myAutoPayRequests = res.data) }
+                is RepoResult.Error -> Unit
+            }
+        }
+    }
+
+    fun submitAutoPayPaymentRequest(
+        method: String,
+        amountBdt: Double,
+        senderMobile: String,
+        trxId: String,
+        purpose: String = "DEPOSIT"
+    ) {
+        val cleanTrx = trxId.trim().uppercase()
+        val cleanSender = senderMobile.trim()
+        if (amountBdt <= 0.0) {
+            showMessage("Please enter a valid positive amount.")
+            return
+        }
+        if (cleanTrx.length < 6) {
+            showMessage("Please enter a valid Transaction ID (at least 6 characters).")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAutoPayBusy = true, isLoading = true, errorBanner = null) }
+            val req = com.example.core.payments.autopay.AutoPaySubmitRequest(
+                method = method.trim().uppercase(),
+                amountBdt = amountBdt,
+                senderMobile = cleanSender,
+                trxId = cleanTrx,
+                purpose = purpose
+            )
+            when (val res = repository.submitAutoPayRequest(req)) {
+                is RepoResult.Success -> {
+                    val payload = res.data
+                    val nowFmt = java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.ENGLISH).format(java.util.Date())
+                    _uiState.update { st ->
+                        val updatedList = listOf(payload.request) + st.myAutoPayRequests.filterNot { it.id == payload.request.id }
+                        st.copy(
+                            isAutoPayBusy = false,
+                            isLoading = false,
+                            currentUser = payload.profile ?: st.currentUser,
+                            myAutoPayRequests = updatedList,
+                            statusBanner = res.message ?: if (payload.verified) "Payment verified automatically!" else "Payment request submitted (PENDING).",
+                            winterlandsReceiptInfo = if (payload.verified && payload.profile != null) {
+                                VerifiedWelcomeInfo(
+                                    userName = payload.profile.name,
+                                    uid = payload.profile.uid,
+                                    planName = "$purpose (${payload.request.method})",
+                                    purchasedAtFormatted = nowFmt,
+                                    planPriceBdt = payload.request.creditedBdt,
+                                    netPaidBdt = payload.request.expectedTotalBdt,
+                                    expiresAtFormatted = "TrxID: ${payload.request.trxId}"
+                                )
+                            } else st.winterlandsReceiptInfo
+                        )
+                    }
+                    if (payload.verified) {
+                        refreshSessionData()
+                    }
+                }
+                is RepoResult.Error -> {
+                    _uiState.update { it.copy(isAutoPayBusy = false, isLoading = false, errorBanner = res.message) }
+                }
+            }
+        }
+    }
+
+    fun loadAdminAutoPayRequests() {
+        val user = _uiState.value.currentUser ?: return
+        if (user.role != UserRole.ADMIN && user.role != UserRole.SUPER_ADMIN) return
+        viewModelScope.launch {
+            when (val res = repository.getAdminAutoPayRequests()) {
+                is RepoResult.Success -> _uiState.update { it.copy(adminAutoPayRequests = res.data) }
+                is RepoResult.Error -> Unit
+            }
+        }
+    }
+
+    fun reviewAdminAutoPayRequest(requestId: String, action: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAutoPayBusy = true, errorBanner = null) }
+            when (val res = repository.reviewAdminAutoPayRequest(requestId, action)) {
+                is RepoResult.Success -> {
+                    _uiState.update { st ->
+                        st.copy(
+                            isAutoPayBusy = false,
+                            adminAutoPayRequests = st.adminAutoPayRequests.map { if (it.id == requestId) res.data else it },
+                            statusBanner = res.message ?: "Payment request updated."
+                        )
+                    }
+                    loadAdminDashboard(silent = true)
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isAutoPayBusy = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun refreshAutoPaySecretStatus() {
+        val appCtx = getApplication<Application>()
+        val localSaved = runCatching { com.example.core.payments.autopay.AutoPaySecretStore.hasSecret(appCtx) }.getOrDefault(false)
+        _uiState.update { it.copy(autoPayDeviceSecretSaved = localSaved) }
+        val user = _uiState.value.currentUser ?: return
+        if (user.role != UserRole.ADMIN && user.role != UserRole.SUPER_ADMIN) return
+        viewModelScope.launch {
+            when (val res = repository.getAdminAutoPaySecretStatus()) {
+                is RepoResult.Success -> _uiState.update { it.copy(autoPaySecretStatus = res.data) }
+                is RepoResult.Error -> Unit
+            }
+        }
+    }
+
+    fun rotateAndSaveAutoPaySecret(onGenerated: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAutoPayBusy = true, errorBanner = null) }
+            when (val res = repository.rotateAdminAutoPaySecret()) {
+                is RepoResult.Success -> {
+                    val rawKey = res.data.secretKey
+                    val saved = com.example.core.payments.autopay.AutoPaySecretStore.saveSecret(getApplication(), rawKey)
+                    _uiState.update {
+                        it.copy(
+                            isAutoPayBusy = false,
+                            autoPayDeviceSecretSaved = saved,
+                            autoPaySecretStatus = com.example.core.payments.autopay.AutoPaySecretStatus(
+                                configured = true,
+                                envConfigured = it.autoPaySecretStatus.envConfigured,
+                                updatedAtIso = res.data.updatedAtIso
+                            ),
+                            statusBanner = if (saved) "New SMS Secret Key generated & encrypted on this device." else "Generated secret key, but failed to save locally."
+                        )
+                    }
+                    onGenerated(rawKey)
+                }
+                is RepoResult.Error -> _uiState.update { it.copy(isAutoPayBusy = false, errorBanner = res.message) }
+            }
+        }
+    }
+
+    fun saveLocalAutoPaySecret(secret: String) {
+        val saved = com.example.core.payments.autopay.AutoPaySecretStore.saveSecret(getApplication(), secret)
+        _uiState.update {
+            it.copy(
+                autoPayDeviceSecretSaved = saved,
+                statusBanner = if (saved) "SMS Secret Key saved securely on this device." else "SMS Secret Key cleared."
+            )
         }
     }
 
@@ -3677,10 +3849,76 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     fun setAdminSmsSyncEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.setAdminSmsSyncEnabled(enabled)
+            val appCtx = getApplication<Application>()
+            val currentStatus = com.example.core.payments.SmsPaymentSyncEngine.readStatus(appCtx)
             _uiState.update {
                 it.copy(
-                    statusBanner = if (enabled) "Admin payment SMS reader enabled on this device." else "Admin payment SMS reader disabled."
+                    smsSyncStatus = currentStatus,
+                    statusBanner = if (enabled) "Admin payment SMS reader enabled. Scanning inbox..." else "Admin payment SMS reader disabled."
                 )
+            }
+            if (enabled) {
+                syncAdminSmsInbox(silent = true, requireOptIn = false)
+            }
+        }
+    }
+
+    fun syncAdminSmsInbox(silent: Boolean = false, requireOptIn: Boolean = false) {
+        val user = _uiState.value.currentUser ?: return
+        if (user.role != UserRole.ADMIN && user.role != UserRole.SUPER_ADMIN) return
+        if (_uiState.value.isSmsSyncRunning) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSmsSyncRunning = true) }
+            val appCtx = getApplication<Application>()
+            val result = com.example.core.payments.SmsPaymentSyncEngine.syncInboxAndQueue(
+                context = appCtx,
+                tokenOverride = _uiState.value.preferences.authToken,
+                roleOverride = user.role.name,
+                maxMessages = 200,
+                requireOptIn = requireOptIn
+            )
+            _uiState.update {
+                it.copy(
+                    isSmsSyncRunning = false,
+                    smsSyncStatus = result.status,
+                    statusBanner = if (!silent && result.status.lastError == null) result.status.lastResultMessage else it.statusBanner,
+                    errorBanner = if (!silent && result.status.lastError != null) "${result.status.lastResultMessage}: ${result.status.lastError}" else it.errorBanner
+                )
+            }
+            if (result.uploadedCount > 0 || !silent) {
+                loadAdminDashboard(silent = true)
+            }
+        }
+    }
+
+    fun ingestAdminManualSms(rawText: String, providerHint: String) {
+        val user = _uiState.value.currentUser ?: return
+        if (user.role != UserRole.ADMIN && user.role != UserRole.SUPER_ADMIN) return
+        if (rawText.isBlank()) {
+            showMessage("Please paste a payment SMS first.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSmsSyncRunning = true, errorBanner = null) }
+            val appCtx = getApplication<Application>()
+            val (ok, msg) = com.example.core.payments.SmsPaymentSyncEngine.ingestManualSmsText(
+                context = appCtx,
+                rawText = rawText,
+                providerHint = providerHint,
+                tokenOverride = _uiState.value.preferences.authToken,
+                roleOverride = user.role.name
+            )
+            val status = com.example.core.payments.SmsPaymentSyncEngine.readStatus(appCtx)
+            _uiState.update {
+                it.copy(
+                    isSmsSyncRunning = false,
+                    smsSyncStatus = status,
+                    statusBanner = if (ok) msg else it.statusBanner,
+                    errorBanner = if (!ok) msg else null
+                )
+            }
+            if (ok) {
+                loadAdminDashboard(silent = true)
             }
         }
     }
@@ -3936,12 +4174,29 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
 
     fun adminReviewKyc(requestId: String, action: String, otpCode: String?, reason: String?) {
         viewModelScope.launch {
+            _uiState.update { it.copy(adminBusySection = "KYC", errorBanner = null) }
             when (val res = repository.reviewAdminKyc(AdminReviewKycRequest(requestId, action, otpCode, reason))) {
                 is RepoResult.Success -> {
-                    _uiState.update { it.copy(statusBanner = res.message ?: "KYC updated.") }
+                    val act = action.uppercase()
+                    _uiState.update { state ->
+                        val updatedKyc = when (act) {
+                            "REJECT" -> state.adminDashboard?.kycRequests?.filterNot { it.id == requestId }
+                            "APPROVE" -> state.adminDashboard?.kycRequests?.map {
+                                if (it.id == requestId) it.copy(status = "VERIFIED", rejectionReason = null) else it
+                            }
+                            else -> state.adminDashboard?.kycRequests?.map {
+                                if (it.id == requestId) it.copy(adminOtpCode = otpCode, status = "PENDING") else it
+                            }
+                        }
+                        state.copy(
+                            adminBusySection = null,
+                            statusBanner = res.message ?: "KYC updated.",
+                            adminDashboard = if (updatedKyc != null) state.adminDashboard?.copy(kycRequests = updatedKyc) else state.adminDashboard
+                        )
+                    }
                     refreshAdminDashboardNow()
                 }
-                is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
+                is RepoResult.Error -> _uiState.update { it.copy(adminBusySection = null, errorBanner = res.message) }
             }
         }
     }
@@ -3952,6 +4207,7 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
                 is RepoResult.Success -> {
                     _uiState.update { it.copy(statusBanner = "Local payment bank saved.") }
                     refreshAdminDashboardNow()
+                    loadLocalPaymentBanks()
                 }
                 is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
             }
@@ -3961,7 +4217,19 @@ class FleearnViewModel(application: Application) : AndroidViewModel(application)
     fun adminDeleteLocalBank(id: String) {
         viewModelScope.launch {
             when (val res = repository.deleteLocalPaymentBank(id)) {
-                is RepoResult.Success -> refreshAdminDashboardNow()
+                is RepoResult.Success -> {
+                    _uiState.update { state ->
+                        state.copy(
+                            statusBanner = "Local payment bank deleted.",
+                            localPaymentBanks = state.localPaymentBanks.filterNot { it.id == id },
+                            adminDashboard = state.adminDashboard?.copy(
+                                localPaymentBanks = state.adminDashboard.localPaymentBanks.filterNot { it.id == id }
+                            )
+                        )
+                    }
+                    refreshAdminDashboardNow()
+                    loadLocalPaymentBanks()
+                }
                 is RepoResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
             }
         }

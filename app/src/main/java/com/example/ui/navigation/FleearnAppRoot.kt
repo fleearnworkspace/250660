@@ -419,6 +419,10 @@ fun FleearnAppRoot(
                                         )
                                     }
                                 } else {
+                                    LaunchedEffect(currentUser.uid, currentUser.role) {
+                                        viewModel.loadAdminAutoPayRequests()
+                                        viewModel.refreshAutoPaySecretStatus()
+                                    }
                                     AdminConsoleScreen(
                                         actor = currentUser,
                                         dashboard = state.adminDashboard,
@@ -427,7 +431,11 @@ fun FleearnAppRoot(
                                         isAdminRefreshing = state.isAdminRefreshing,
                                         adminBusySection = state.adminBusySection,
                                         errorBanner = state.errorBanner,
-                                        onRefresh = { viewModel.loadAdminDashboard() },
+                                        onRefresh = {
+                                            viewModel.loadAdminDashboard()
+                                            viewModel.loadAdminAutoPayRequests()
+                                            viewModel.refreshAutoPaySecretStatus()
+                                        },
                                         onReviewJob = viewModel::adminReviewJob,
                                         onReviewAd = viewModel::adminReviewAd,
                                         onReviewProduct = viewModel::adminReviewProduct,
@@ -496,6 +504,21 @@ fun FleearnAppRoot(
                                         onClearUserLocationHistory = viewModel::clearAdminUserLocationHistory,
                                         adminSmsSyncEnabled = state.preferences.adminSmsSyncEnabled,
                                         onToggleAdminSmsSync = viewModel::setAdminSmsSyncEnabled,
+                                        smsSyncStatus = state.smsSyncStatus,
+                                        isSmsSyncRunning = state.isSmsSyncRunning,
+                                        onSyncSmsInboxNow = { viewModel.syncAdminSmsInbox(silent = false, requireOptIn = false) },
+                                        onIngestManualSms = viewModel::ingestAdminManualSms,
+                                        autoPayRequests = state.adminAutoPayRequests,
+                                        autoPaySecretStatus = state.autoPaySecretStatus,
+                                        autoPayDeviceSecretSaved = state.autoPayDeviceSecretSaved,
+                                        isAutoPayBusy = state.isAutoPayBusy,
+                                        onRefreshAutoPay = {
+                                            viewModel.loadAdminAutoPayRequests()
+                                            viewModel.refreshAutoPaySecretStatus()
+                                        },
+                                        onReviewAutoPayRequest = viewModel::reviewAdminAutoPayRequest,
+                                        onRotateAndSaveAutoPaySecret = { viewModel.rotateAndSaveAutoPaySecret() },
+                                        onSaveLocalAutoPaySecret = viewModel::saveLocalAutoPaySecret,
                                         onReviewKyc = viewModel::adminReviewKyc,
                                         onUpsertLocalBank = viewModel::adminUpsertLocalBank,
                                         onDeleteLocalBank = viewModel::adminDeleteLocalBank,
@@ -1347,16 +1370,24 @@ private fun UserPanelRoot(
     ) {
         when {
             showDepositScreen -> {
+                LaunchedEffect(Unit) {
+                    viewModel.loadMyAutoPayRequests()
+                }
                 WinterlandsCheckoutScreen(
                     purposeLabel = "Wallet Deposit",
                     localFeeBdt = state.ratesConfig.localPaymentFlatFeeBdt,
                     banks = state.localPaymentBanks,
-                    isSubmitting = state.isLoading,
+                    isSubmitting = state.isLoading || state.isAutoPayBusy,
                     onBack = { showDepositScreen = false },
                     onCopyFeedback = { viewModel.showMessage(it) },
                     onVerifyLocalPayment = { trxId, baseAmt, purpose ->
                         viewModel.verifyLocalPaymentDeposit(trxId, baseAmt, purpose)
                         showDepositScreen = false
+                    },
+                    myPaymentRequests = state.myAutoPayRequests,
+                    onRefreshPaymentRequests = viewModel::loadMyAutoPayRequests,
+                    onSubmitAutoPayRequest = { method, baseAmt, senderMobile, trxId, purpose ->
+                        viewModel.submitAutoPayPaymentRequest(method, baseAmt, senderMobile, trxId, purpose)
                     }
                 )
             }

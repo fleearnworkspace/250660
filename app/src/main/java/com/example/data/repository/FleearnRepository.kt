@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
 import com.example.core.crypto.E2ECryptoManager
+import com.example.core.payments.autopay.*
 import com.example.data.local.*
 import com.example.data.remote.*
 import com.example.domain.model.*
@@ -216,7 +217,7 @@ class FleearnRepository(
 
     suspend fun switchToSavedAccount(entry: SavedAccountEntry) {
         NetworkModule.currentBearerToken = entry.token
-        prefs.saveSession(entry.token, entry.uid)
+        prefs.saveSession(entry.token, entry.uid, entry.role.name)
     }
 
     fun getDisplayNameFromUri(uri: Uri): String {
@@ -356,7 +357,7 @@ class FleearnRepository(
             return when (val res = previewStore.login(uid, pin, mfaCode)) {
                 is PreviewLoginResult.Success -> {
                     NetworkModule.currentBearerToken = res.session.token
-                    prefs.saveSession(res.session.token, res.session.profile.uid)
+                    prefs.saveSession(res.session.token, res.session.profile.uid, res.session.profile.role.name)
                     cacheProfile(res.session.profile)
                     LoginOutcome.Authenticated(res.session, res.message)
                 }
@@ -1341,6 +1342,17 @@ class FleearnRepository(
         return res
     }
 
+    suspend fun submitAutoPayRequest(req: AutoPaySubmitRequest): RepoResult<AutoPaySubmitResponse> {
+        val res = safeCall { api.submitAutoPayRequest(req) }
+        if (res is RepoResult.Success) {
+            res.data.profile?.let { cacheProfile(it) }
+        }
+        return res
+    }
+
+    suspend fun getMyAutoPayRequests(): RepoResult<List<AutoPayRequestItem>> =
+        safeCall { api.getMyAutoPayRequests() }
+
     // --- Freelancing Gigs & Escrow Orders ---
     suspend fun getFreelanceGigs(query: String? = null): RepoResult<List<FreelanceGig>> =
         safeCall { api.getFreelanceGigs(query) }
@@ -1401,6 +1413,18 @@ class FleearnRepository(
 
     suspend fun getAdminSmsPaymentLogs(): RepoResult<List<SmsPaymentLog>> =
         safeCall { api.getAdminSmsPaymentLogs() }
+
+    suspend fun getAdminAutoPayRequests(): RepoResult<List<AutoPayRequestItem>> =
+        safeCall { api.getAdminAutoPayRequests() }
+
+    suspend fun reviewAdminAutoPayRequest(requestId: String, action: String): RepoResult<AutoPayRequestItem> =
+        safeCall { api.reviewAdminAutoPayRequest(AutoPayAdminReviewRequest(requestId, action)) }
+
+    suspend fun getAdminAutoPaySecretStatus(): RepoResult<AutoPaySecretStatus> =
+        safeCall { api.getAdminAutoPaySecretStatus() }
+
+    suspend fun rotateAdminAutoPaySecret(): RepoResult<AutoPaySecretRotateResponse> =
+        safeCall { api.rotateAdminAutoPaySecret() }
 
     suspend fun upsertLocalPaymentBank(req: UpsertLocalBankRequest): RepoResult<LocalPaymentBank> =
         safeCall { api.upsertLocalPaymentBank(req) }

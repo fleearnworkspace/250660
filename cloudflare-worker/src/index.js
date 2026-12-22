@@ -104,6 +104,11 @@ export default {
         return await handleNagorikWebhook(request, env);
       }
 
+      // AutoPay background SMS webhook (authenticates via X-SMS-Secret OR Admin Bearer JWT)
+      if (method === "POST" && path === "/api/v1/autopay/sms-ingest") {
+        return await handleAutoPaySmsIngest(request, env);
+      }
+
       // --- System Health & One-Time Super Admin Bootstrap ---
       if (method === "GET" && path === "/api/v1/system/bootstrap-status") return await handleBootstrapStatus(env);
       if (method === "POST" && path === "/api/v1/auth/bootstrap-super-admin") return await handleBootstrapSuperAdmin(request, env);
@@ -241,6 +246,8 @@ export default {
 
       if (method === "GET" && path === "/api/v1/payments/local-banks") return await handleGetLocalPaymentBanks(env);
       if (method === "POST" && path === "/api/v1/payments/local/verify") return await handleVerifyLocalPayment(actor, request, env);
+      if (method === "POST" && path === "/api/v1/autopay/requests") return await handleAutoPaySubmitRequest(actor, request, env);
+      if (method === "GET" && path === "/api/v1/autopay/requests/mine") return await handleAutoPayMyRequests(actor, env);
 
       // --- Freelancing Gigs, Escrow Orders & Courses ---
       if (method === "GET" && path === "/api/v1/freelance/gigs") return await handleGetFreelanceGigs(url, env);
@@ -469,7 +476,11 @@ async function ensureAllTables(env) {
       `INSERT OR IGNORE INTO marketplace_categories (id, target_type, name) VALUES ('prod_life', 'PRODUCT', 'Lifestyle')`,
       `CREATE TABLE IF NOT EXISTS kyc_requests (id TEXT PRIMARY KEY, uid TEXT NOT NULL, doc_type TEXT NOT NULL, front_photo_url TEXT NOT NULL, back_photo_url TEXT NOT NULL, selfie_photo_url TEXT NOT NULL, otp_phone TEXT NOT NULL, admin_otp_code TEXT, status TEXT NOT NULL DEFAULT 'PENDING', rejection_reason TEXT, fee_bdt REAL NOT NULL DEFAULT 10.0, fee_tx_ref TEXT, created_at_iso TEXT NOT NULL, updated_at_iso TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS local_payment_banks (id TEXT PRIMARY KEY, name TEXT NOT NULL, provider_key TEXT NOT NULL, account_number TEXT NOT NULL, instructions TEXT NOT NULL DEFAULT '', logo_url TEXT, card_color_hex TEXT NOT NULL DEFAULT '#E2136E', button_color_hex TEXT NOT NULL DEFAULT '#E2136E', active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0)`,
-      `CREATE TABLE IF NOT EXISTS sms_payment_logs (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sender TEXT NOT NULL, trx_id TEXT UNIQUE NOT NULL, amount_bdt REAL NOT NULL, raw_timestamp_ms INTEGER NOT NULL DEFAULT 0, ingested_by_uid TEXT NOT NULL DEFAULT '', consumed INTEGER NOT NULL DEFAULT 0, matched_uid TEXT, matched_ref TEXT, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS sms_payment_logs (id TEXT PRIMARY KEY, provider TEXT NOT NULL, sender TEXT NOT NULL, sender_mobile TEXT NOT NULL DEFAULT '', trx_id TEXT UNIQUE NOT NULL, amount_bdt REAL NOT NULL, raw_body TEXT NOT NULL DEFAULT '', raw_timestamp_ms INTEGER NOT NULL DEFAULT 0, ingested_by_uid TEXT NOT NULL DEFAULT '', consumed INTEGER NOT NULL DEFAULT 0, matched_uid TEXT, matched_ref TEXT, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS payment_requests (id TEXT PRIMARY KEY, uid TEXT NOT NULL, user_name TEXT NOT NULL DEFAULT '', method TEXT NOT NULL, amount_bdt REAL NOT NULL, fee_bdt REAL NOT NULL DEFAULT 0.0, expected_total_bdt REAL NOT NULL, sender_mobile TEXT NOT NULL DEFAULT '', trx_id TEXT NOT NULL, purpose TEXT NOT NULL DEFAULT 'DEPOSIT', status TEXT NOT NULL DEFAULT 'PENDING', matched_sms_id TEXT, credited_bdt REAL NOT NULL DEFAULT 0.0, verified_at_iso TEXT, created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0, UNIQUE (method, trx_id))`,
+      `CREATE INDEX IF NOT EXISTS idx_payment_requests_trx_method ON payment_requests (method, trx_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_payment_requests_uid_time ON payment_requests (uid, created_at_ms DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_payment_requests_status ON payment_requests (status, created_at_ms DESC)`,
       `CREATE TABLE IF NOT EXISTS freelance_gigs (id TEXT PRIMARY KEY, seller_uid TEXT NOT NULL, seller_name TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'General', price_bdt REAL NOT NULL, delivery_days INTEGER NOT NULL DEFAULT 3, thumbnail_url TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
       `CREATE TABLE IF NOT EXISTS freelance_orders (id TEXT PRIMARY KEY, gig_id TEXT NOT NULL, gig_title TEXT NOT NULL, buyer_uid TEXT NOT NULL, buyer_name TEXT NOT NULL DEFAULT '', seller_uid TEXT NOT NULL, seller_name TEXT NOT NULL DEFAULT '', requirements_note TEXT NOT NULL DEFAULT '', delivery_note TEXT NOT NULL DEFAULT '', escrow_amount_bdt REAL NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', created_at_iso TEXT NOT NULL, updated_at_iso TEXT NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS courses (id TEXT PRIMARY KEY, creator_uid TEXT NOT NULL, creator_name TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL, video_url TEXT NOT NULL, thumbnail_url TEXT, creator_price_bdt REAL NOT NULL, buyer_price_bdt REAL NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
@@ -487,11 +498,6 @@ async function ensureAllTables(env) {
       `INSERT OR IGNORE INTO topup_games (id, name, unit_label, active) VALUES ('game_ff', 'Free Fire', 'Diamonds', 1)`,
       `INSERT OR IGNORE INTO topup_games (id, name, unit_label, active) VALUES ('game_pubg', 'PUBG Mobile', 'UC', 1)`,
       `INSERT OR IGNORE INTO topup_games (id, name, unit_label, active) VALUES ('game_bs', 'Bloodstrike', 'Gold', 1)`,
-      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_bkash', 'bKash Personal', 'BKASH', '01700000000', 'Send Money to this bKash number, then enter your TrxID below.', NULL, '#E2136E', '#E2136E', 1, 1)`,
-      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_nagad', 'Nagad Personal', 'NAGAD', '01800000000', 'Send Money to this Nagad number, then enter your TrxID below.', NULL, '#F7941D', '#EC1C24', 1, 2)`,
-      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_rocket', 'Rocket Personal', 'ROCKET', '017000000009', 'Send Money to this Rocket number, then enter your TrxID below.', NULL, '#8C3494', '#8C3494', 1, 3)`,
-      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_upay', 'Upay Personal', 'UPAY', '01900000000', 'Send Money to this Upay number, then enter your TrxID below.', NULL, '#0072BC', '#FDB813', 1, 4)`,
-      `INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_cellfin', 'Cellfin / Islami Bank', 'CELLFIN', '2050000000000', 'Transfer via Cellfin or Islami Bank, then enter your TrxID below.', NULL, '#008C45', '#008C45', 1, 5)`,
       `CREATE TABLE IF NOT EXISTS roasting_submissions (id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL DEFAULT 'rc_default', uid TEXT NOT NULL, comment_text TEXT NOT NULL, reward_bdt REAL NOT NULL DEFAULT 1.0, status TEXT NOT NULL DEFAULT 'PENDING', date_key TEXT NOT NULL DEFAULT '', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
       `CREATE INDEX IF NOT EXISTS idx_roasting_uid_time ON roasting_submissions (uid, created_at_ms DESC)`,
       `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('roasting_campaign', '{"campaignId":"rc_default","title":"Daily Roasting Campaign","promptText":"Share your honest review or creative roast on today\\u0027s featured photo!","imageUrl":"","active":true,"rewardBdt":1.0,"updatedAtIso":"2026-12-21 00:00"}')`
@@ -764,6 +770,8 @@ async function ensureUsersTableColumns(env) {
     "ALTER TABLE promo_codes ADD COLUMN used_count INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE roasting_submissions ADD COLUMN campaign_id TEXT NOT NULL DEFAULT 'rc_default'",
     "ALTER TABLE roasting_submissions ADD COLUMN date_key TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sms_payment_logs ADD COLUMN sender_mobile TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE sms_payment_logs ADD COLUMN raw_body TEXT NOT NULL DEFAULT ''",
     "UPDATE users SET account_status = UPPER(account_status) WHERE account_status IS NOT NULL AND account_status != UPPER(account_status)",
     "UPDATE users SET role = UPPER(role) WHERE role IS NOT NULL AND role != UPPER(role)",
     "UPDATE users SET active_plan = UPPER(active_plan) WHERE active_plan IS NOT NULL AND active_plan != UPPER(active_plan)",
@@ -841,6 +849,21 @@ async function ensureWinterlands2026Migrations(env) {
     }
     if (wbChanged) {
       await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('withdraw_banks', ?)").bind(JSON.stringify(wb)).run();
+    }
+    const banksSeededFlag = await safeFirst(env, "SELECT value_json FROM app_settings WHERE key = 'local_payment_banks_seeded'");
+    if (!banksSeededFlag) {
+      const userCountRow = await safeFirst(env, "SELECT COUNT(*) AS cnt FROM users");
+      const bankCountRow = await safeFirst(env, "SELECT COUNT(*) AS cnt FROM local_payment_banks");
+      if (safeInt(userCountRow?.cnt, 0) === 0 && safeInt(bankCountRow?.cnt, 0) === 0) {
+        await env.DB.batch([
+          env.DB.prepare("INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_bkash', 'bKash Personal', 'BKASH', '01700000000', 'Send Money to this bKash number, then enter your TrxID below.', NULL, '#E2136E', '#E2136E', 1, 1)"),
+          env.DB.prepare("INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_nagad', 'Nagad Personal', 'NAGAD', '01800000000', 'Send Money to this Nagad number, then enter your TrxID below.', NULL, '#F7941D', '#EC1C24', 1, 2)"),
+          env.DB.prepare("INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_rocket', 'Rocket Personal', 'ROCKET', '017000000009', 'Send Money to this Rocket number, then enter your TrxID below.', NULL, '#8C3494', '#8C3494', 1, 3)"),
+          env.DB.prepare("INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_upay', 'Upay Personal', 'UPAY', '01900000000', 'Send Money to this Upay number, then enter your TrxID below.', NULL, '#0072BC', '#FDB813', 1, 4)"),
+          env.DB.prepare("INSERT OR IGNORE INTO local_payment_banks (id, name, provider_key, account_number, instructions, logo_url, card_color_hex, button_color_hex, active, sort_order) VALUES ('lp_cellfin', 'Cellfin / Islami Bank', 'CELLFIN', '2050000000000', 'Transfer via Cellfin or Islami Bank, then enter your TrxID below.', NULL, '#008C45', '#008C45', 1, 5)")
+        ]);
+      }
+      await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('local_payment_banks_seeded', 'true')").run();
     }
   } catch (_) {}
 }
@@ -3180,7 +3203,12 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
   if (method === "GET" && path === "/api/v1/admin/kyc") return await handleAdminListKyc(env);
   if (method === "POST" && path === "/api/v1/admin/kyc/review") return await handleAdminReviewKyc(actor, request, env);
   if (method === "POST" && path === "/api/v1/admin/sms-payment/ingest") return await handleAdminIngestSmsPayment(actor, request, env);
+  if (method === "POST" && path === "/api/v1/admin/sms-payment/ingest-batch") return await handleAdminIngestSmsPaymentBatch(actor, request, env);
   if (method === "GET" && path === "/api/v1/admin/sms-payment/logs") return await handleAdminListSmsLogs(actor, env);
+  if (method === "GET" && path === "/api/v1/admin/autopay/requests") return await handleAdminAutoPayListRequests(actor, env);
+  if (method === "POST" && path === "/api/v1/admin/autopay/requests/review") return await handleAdminAutoPayReviewRequest(actor, request, env);
+  if (method === "GET" && path === "/api/v1/admin/autopay/secret/status") return await handleAdminAutoPaySecretStatus(actor, env);
+  if (method === "POST" && path === "/api/v1/admin/autopay/secret/rotate") return await handleAdminAutoPayRotateSecret(actor, env);
   if (method === "GET" && path === "/api/v1/admin/local-banks") return await handleAdminListLocalBanks(actor, env);
   if (method === "POST" && path === "/api/v1/admin/local-banks/upsert") return await handleAdminUpsertLocalBank(actor, request, env);
   if (method === "DELETE" && path.startsWith("/api/v1/admin/local-banks/")) return await handleAdminDeleteLocalBank(actor, path.split("/").pop(), env);
@@ -3399,9 +3427,9 @@ async function handleAdminRoutes(actor, method, path, url, request, env) {
         notices, feedPosts, audioTracks, driveOffers, topUpPackages, smmPlatforms, smmSubmissions, typingSubmissions,
         companyConfig, ratesConfig, withdrawBanks, appUpdatePopup, adminTotpLinked: safeBool(actor.totp_linked),
         ecosystemBalance: finalEco, feedbacks, promoCodes, categories, discoverGroups,
-        kycRequests: (await safeSelect(env, "SELECT k.*, COALESCE(u.name, '') AS user_name FROM kyc_requests k LEFT JOIN users u ON k.uid = u.uid ORDER BY k.created_at_iso DESC LIMIT 100")).map(mapKycRequest),
+        kycRequests: (await safeSelect(env, "SELECT k.*, COALESCE(u.name, '') AS user_name, COALESCE(u.mobile, '') AS user_mobile, COALESCE(u.email, '') AS user_email, COALESCE(u.location_address, '') AS user_address FROM kyc_requests k LEFT JOIN users u ON k.uid = u.uid ORDER BY k.created_at_iso DESC LIMIT 150")).map(mapKycRequest),
         localPaymentBanks: (await safeSelect(env, "SELECT * FROM local_payment_banks ORDER BY sort_order ASC, name ASC")).map(mapLocalBank),
-        smsPaymentLogs: isMod ? [] : (await safeSelect(env, "SELECT * FROM sms_payment_logs ORDER BY created_at_iso DESC LIMIT 100")).map(mapSmsLog),
+        smsPaymentLogs: isMod ? [] : (await safeSelect(env, "SELECT * FROM sms_payment_logs ORDER BY raw_timestamp_ms DESC, created_at_iso DESC LIMIT 100")).map(mapSmsLog),
         driveOperators: (await safeSelect(env, "SELECT * FROM drive_operators ORDER BY name ASC")).map(o => ({ id: o.id, name: o.name, active: safeBool(o.active) })),
         topUpGames: (await safeSelect(env, "SELECT * FROM topup_games ORDER BY name ASC")).map(g => ({ id: g.id, name: g.name, unitLabel: g.unit_label, active: safeBool(g.active) })),
         teams: (await safeSelect(env, "SELECT t.*, (SELECT COUNT(*) FROM users u WHERE u.team_name = t.name) AS cnt FROM teams t")).map(t => ({
@@ -4632,7 +4660,7 @@ function corsHeaders() {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Fleearn-Client-Key, X-SuperAdmin-MFA"
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Fleearn-Client-Key, X-SuperAdmin-MFA, X-SMS-Secret"
   };
 }
 
@@ -4714,8 +4742,10 @@ async function decryptPin(pinEnc, env) {
 async function deleteR2ByPublicUrl(env, publicUrl) {
   try {
     if (!env.FLEEARN_MEDIA || !publicUrl) return;
-    const u = new URL(String(publicUrl));
-    let key = decodeURIComponent(u.pathname.replace(/^\/+/, ""));
+    const raw = String(publicUrl).trim();
+    if (!raw) return;
+    const pathname = /^https?:\/\//i.test(raw) ? new URL(raw).pathname : raw.split("?")[0];
+    let key = decodeURIComponent(pathname.replace(/^\/+/, ""));
     if (key.startsWith("api/v1/media/file/")) {
       key = key.replace("api/v1/media/file/", "");
     }
@@ -5213,6 +5243,9 @@ function mapKycRequest(k) {
     id: String(k.id ?? ""),
     uid: String(k.uid ?? ""),
     userName: String(k.user_name ?? ""),
+    userMobile: String(k.user_mobile ?? ""),
+    userEmail: String(k.user_email ?? ""),
+    userAddress: String(k.user_address ?? ""),
     docType: String(k.doc_type ?? ""),
     frontPhotoUrl: String(k.front_photo_url ?? ""),
     backPhotoUrl: String(k.back_photo_url ?? ""),
@@ -5317,7 +5350,7 @@ async function handleGetMyKyc(actor, env) {
     success: true,
     data: {
       kycStatus: normalizeEnum(actor.kyc_status, ["NONE", "PENDING", "VERIFIED", "REJECTED"], "NONE"),
-      request: row ? mapKycRequest({ ...row, user_name: actor.name }) : null
+      request: row ? mapKycRequest({ ...row, user_name: actor.name, user_mobile: actor.mobile, user_email: actor.email, user_address: actor.location_address }) : null
     }
   });
 }
@@ -5353,7 +5386,7 @@ async function handleSubmitKyc(actor, request, env) {
   return json({
     success: true,
     message: "KYC is waiting for approval, Once Approved you will notified. N:B - please Verify OTP for confirmation",
-    data: mapKycRequest({ ...saved, user_name: actor.name })
+    data: mapKycRequest({ ...saved, user_name: actor.name, user_mobile: actor.mobile, user_email: actor.email, user_address: actor.location_address })
   });
 }
 
@@ -5381,7 +5414,7 @@ async function handleVerifyKycOtp(actor, request, env) {
 async function handleAdminListKyc(env) {
   const rows = await safeSelect(
     env,
-    "SELECT k.*, COALESCE(u.name, '') AS user_name FROM kyc_requests k LEFT JOIN users u ON k.uid = u.uid ORDER BY k.created_at_iso DESC LIMIT 150"
+    "SELECT k.*, COALESCE(u.name, '') AS user_name, COALESCE(u.mobile, '') AS user_mobile, COALESCE(u.email, '') AS user_email, COALESCE(u.location_address, '') AS user_address FROM kyc_requests k LEFT JOIN users u ON k.uid = u.uid ORDER BY k.created_at_iso DESC LIMIT 150"
   );
   return json({ success: true, data: rows.map(mapKycRequest) });
 }
@@ -5393,13 +5426,25 @@ async function handleAdminReviewKyc(actor, request, env) {
   const action = String(b.action || "").toUpperCase();
   if (action === "REJECT") {
     const reason = String(b.reason || "Documents could not be verified").trim();
+    await deleteR2ByPublicUrl(env, req.front_photo_url);
+    await deleteR2ByPublicUrl(env, req.back_photo_url);
+    await deleteR2ByPublicUrl(env, req.selfie_photo_url);
     await env.DB.batch([
-      env.DB.prepare("UPDATE kyc_requests SET status = 'REJECTED', rejection_reason = ?, updated_at_iso = ? WHERE id = ?").bind(reason, nowIso(), req.id),
-      env.DB.prepare("UPDATE users SET kyc_status = 'REJECTED' WHERE uid = ?").bind(req.uid)
+      env.DB.prepare("DELETE FROM kyc_requests WHERE id = ?").bind(req.id),
+      env.DB.prepare("UPDATE users SET kyc_status = 'REJECTED', has_blue_verify_badge = 0 WHERE uid = ?").bind(req.uid)
     ]);
-    await createNotification(env, req.uid, "KYC Rejected", `Reason: ${reason}`, "KYC_REJECTED", req.id);
-    await logAudit(env, actor, "KYC_REJECT", req.uid, reason);
-    return json({ success: true, message: "KYC rejected." });
+    await createNotification(env, req.uid, "KYC Rejected", `Reason: ${reason}. Submitted data has been removed.`, "KYC_REJECTED", req.id);
+    await logAudit(env, actor, "KYC_REJECT", req.uid, `${reason} (deleted photos & record)`);
+    return json({ success: true, message: "KYC rejected and all submitted info & photos permanently deleted." });
+  }
+  if (action === "APPROVE") {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE kyc_requests SET status = 'VERIFIED', rejection_reason = NULL, updated_at_iso = ? WHERE id = ?").bind(nowIso(), req.id),
+      env.DB.prepare("UPDATE users SET kyc_status = 'VERIFIED', has_blue_verify_badge = 1 WHERE uid = ?").bind(req.uid)
+    ]);
+    await createNotification(env, req.uid, "KYC Approved", "Your KYC documents have been approved and your account is verified.", "KYC_VERIFIED", req.id);
+    await logAudit(env, actor, "KYC_APPROVE", req.uid, `Approved KYC (${req.doc_type})`);
+    return json({ success: true, message: "KYC approved and saved on server." });
   }
   const otp = String(b.otpCode || "").trim();
   if (!/^\d{5}$/.test(otp)) {
@@ -5465,9 +5510,13 @@ async function handleGetLocalPaymentBanks(env) {
   return json({ success: true, data: rows.map(mapLocalBank) });
 }
 
+function normalizeSmsTrxId(raw) {
+  return String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
 async function handleVerifyLocalPayment(actor, request, env) {
   const b = await readJson(request);
-  const trxId = String(b.trxId || "").trim().toUpperCase();
+  const trxId = normalizeSmsTrxId(b.trxId);
   const baseAmount = safeNum(b.amountBdt, 0);
   const rates = await getSettingJson(env, "rates_config", { localPaymentFlatFeeBdt: 5.0 });
   const flatFee = safeNum(rates.localPaymentFlatFeeBdt, 5.0);
@@ -5514,26 +5563,78 @@ async function handleVerifyLocalPayment(actor, request, env) {
 }
 
 async function handleAdminIngestSmsPayment(actor, request, env) {
-  if (!["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
   const b = await readJson(request);
-  const provider = String(b.provider || "UNKNOWN").trim().toUpperCase();
+  const provider = normalizeAutoPayMethod(b.provider) || String(b.provider || "UNKNOWN").trim().toUpperCase();
   const sender = String(b.sender || "").trim();
-  const trxId = String(b.trxId || "").trim().toUpperCase();
+  const senderMobile = normalizeBdPhone(b.senderMobile || "");
+  const rawBody = String(b.rawBody || "").slice(0, 1000);
+  const trxId = normalizeSmsTrxId(b.trxId);
   const amount = safeNum(b.amountBdt, 0);
-  if (!trxId || amount <= 0) {
+  if (!trxId || trxId.length < 6 || amount <= 0) {
     return json({ success: false, message: "Valid TrxID and positive amount are required." }, 400);
   }
   const id = `sms_${crypto.randomUUID().slice(0, 10)}`;
-  await env.DB.prepare(`
-    INSERT OR IGNORE INTO sms_payment_logs (id, provider, sender, trx_id, amount_bdt, raw_timestamp_ms, ingested_by_uid, consumed, created_at_iso)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
-  `).bind(id, provider, sender, trxId, amount, safeInt(b.rawTimestampMs, Date.now()), actor.uid, nowIso()).run();
-  return json({ success: true, message: "Payment SMS ingested." });
+  const rawTs = safeInt(b.rawTimestampMs, Date.now());
+  const res = await env.DB.prepare(`
+    INSERT OR IGNORE INTO sms_payment_logs (id, provider, sender, sender_mobile, trx_id, amount_bdt, raw_body, raw_timestamp_ms, ingested_by_uid, consumed, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `).bind(id, provider, sender, senderMobile, trxId, amount, rawBody, rawTs > 0 ? rawTs : Date.now(), actor.uid, nowIso()).run();
+  const inserted = Boolean(res?.meta?.changes && res.meta.changes > 0);
+  const smsRow = await safeFirst(env, "SELECT * FROM sms_payment_logs WHERE UPPER(trx_id) = ?", [trxId]);
+  const matchResult = smsRow && !safeBool(smsRow.consumed) ? await matchPendingPaymentForSms(env, smsRow) : { matched: false };
+  return json({
+    success: true,
+    message: matchResult.matched
+      ? `Payment SMS ingested and auto-verified (${matchResult.requestId}).`
+      : inserted ? "Payment SMS ingested." : "Payment SMS already exists.",
+    data: { inserted, duplicate: !inserted, matched: Boolean(matchResult.matched), matchedRequestId: matchResult.requestId || null, trxId, amountBdt: amount, provider }
+  });
+}
+
+async function handleAdminIngestSmsPaymentBatch(actor, request, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
+  const b = await readJson(request);
+  const items = Array.isArray(b.items) ? b.items.slice(0, 100) : [];
+  let inserted = 0;
+  let duplicate = 0;
+  let invalid = 0;
+  let matched = 0;
+  for (const item of items) {
+    const provider = normalizeAutoPayMethod(item?.provider) || String(item?.provider || "UNKNOWN").trim().toUpperCase();
+    const sender = String(item?.sender || "").trim();
+    const senderMobile = normalizeBdPhone(item?.senderMobile || "");
+    const rawBody = String(item?.rawBody || "").slice(0, 1000);
+    const trxId = normalizeSmsTrxId(item?.trxId);
+    const amount = safeNum(item?.amountBdt, 0);
+    if (!trxId || trxId.length < 6 || amount <= 0) {
+      invalid++;
+      continue;
+    }
+    const id = `sms_${crypto.randomUUID().slice(0, 10)}`;
+    const rawTs = safeInt(item?.rawTimestampMs, Date.now());
+    const res = await env.DB.prepare(`
+      INSERT OR IGNORE INTO sms_payment_logs (id, provider, sender, sender_mobile, trx_id, amount_bdt, raw_body, raw_timestamp_ms, ingested_by_uid, consumed, created_at_iso)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    `).bind(id, provider, sender, senderMobile, trxId, amount, rawBody, rawTs > 0 ? rawTs : Date.now(), actor.uid, nowIso()).run();
+    if (res?.meta?.changes && res.meta.changes > 0) inserted++;
+    else duplicate++;
+    const smsRow = await safeFirst(env, "SELECT * FROM sms_payment_logs WHERE UPPER(trx_id) = ?", [trxId]);
+    if (smsRow && !safeBool(smsRow.consumed)) {
+      const m = await matchPendingPaymentForSms(env, smsRow);
+      if (m.matched) matched++;
+    }
+  }
+  return json({
+    success: true,
+    message: `Processed ${items.length} SMS (${inserted} new, ${duplicate} duplicate, ${invalid} invalid, ${matched} auto-verified).`,
+    data: { inserted, duplicate, invalid, matched }
+  });
 }
 
 async function handleAdminListSmsLogs(actor, env) {
-  if (!["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
-  const rows = await safeSelect(env, "SELECT * FROM sms_payment_logs ORDER BY created_at_iso DESC LIMIT 150");
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
+  const rows = await safeSelect(env, "SELECT * FROM sms_payment_logs ORDER BY raw_timestamp_ms DESC, created_at_iso DESC LIMIT 150");
   return json({ success: true, data: rows.map(mapSmsLog) });
 }
 
@@ -5553,14 +5654,20 @@ async function handleAdminUpsertLocalBank(actor, request, env) {
     String(b.cardColorHex || "#E2136E"), String(b.buttonColorHex || "#E2136E"),
     b.active === false ? 0 : 1, safeInt(b.sortOrder, 0)
   ).run();
+  await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('local_payment_banks_seeded', 'true')").run();
   const saved = await safeFirst(env, "SELECT * FROM local_payment_banks WHERE id = ?", [id]);
   return json({ success: true, data: mapLocalBank(saved) });
 }
 
 async function handleAdminDeleteLocalBank(actor, id, env) {
   if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
-  await env.DB.prepare("DELETE FROM local_payment_banks WHERE id = ?").bind(id).run();
-  return json({ success: true, message: "Deleted" });
+  const cleanId = decodeURIComponent(String(id || "")).trim();
+  if (!cleanId) return json({ success: false, message: "Bank ID is required." }, 400);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM local_payment_banks WHERE id = ?").bind(cleanId),
+    env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('local_payment_banks_seeded', 'true')")
+  ]);
+  return json({ success: true, message: "Deleted permanently" });
 }
 
 // --- Freelancing Gigs & Escrow Orders ---
@@ -5992,4 +6099,470 @@ async function handleAdminSetCompanyProfit(actor, request, env) {
   await logAudit(env, actor, "SET_COMPANY_PROFIT", null, `Set Company Profit to ${cur.totalCompanyProfitBdt}`);
   return json({ success: true, data: cur });
 }
+
+// ============================================================================
+// AutoPay SMS Verification Module (Standalone, Atomic Bidirectional Matching)
+// ============================================================================
+
+const AUTOPAY_SECRET_SETTING_KEY = "autopay_sms_secret_hash";
+
+function normalizeAutoPayMethod(raw) {
+  const m = String(raw || "").trim().toUpperCase();
+  if (m === "BKASH" || m === "NAGAD" || m === "UPAY" || m === "ROCKET" || m === "CELLFIN") return m;
+  if (m === "DBBL") return "ROCKET";
+  return "";
+}
+
+function normalizeBdPhone(raw) {
+  const digits = String(raw || "").replace(/[^0-9]/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("880") && digits.length >= 13) return "0" + digits.slice(3, 13);
+  if (digits.length === 10 && digits.startsWith("1")) return "0" + digits;
+  return digits.slice(0, 15);
+}
+
+function phonesMatchLoose(a, b) {
+  const pa = normalizeBdPhone(a);
+  const pb = normalizeBdPhone(b);
+  if (!pa || !pb) return true; // Only enforce when both sides provide a sender number
+  if (pa === pb) return true;
+  if (pa.length >= 10 && pb.length >= 10) {
+    return pa.slice(-10) === pb.slice(-10);
+  }
+  return false;
+}
+
+function roundMoney(v) {
+  return Math.round(safeNum(v, 0) * 100) / 100;
+}
+
+async function sha256Hex(str) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(str || "")));
+  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function timingSafeHexEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function mapPaymentRequest(r) {
+  if (!r) return null;
+  return {
+    id: String(r.id || ""),
+    uid: String(r.uid || ""),
+    userName: String(r.user_name || ""),
+    method: String(r.method || ""),
+    amountBdt: safeNum(r.amount_bdt, 0),
+    feeBdt: safeNum(r.fee_bdt, 0),
+    expectedTotalBdt: safeNum(r.expected_total_bdt, 0),
+    senderMobile: String(r.sender_mobile || ""),
+    trxId: String(r.trx_id || ""),
+    purpose: String(r.purpose || "DEPOSIT"),
+    status: String(r.status || "PENDING"),
+    matchedSmsId: r.matched_sms_id || null,
+    creditedBdt: safeNum(r.credited_bdt, 0),
+    verifiedAtIso: r.verified_at_iso || null,
+    createdAtIso: String(r.created_at_iso || ""),
+    createdAtMs: safeInt(r.created_at_ms, 0)
+  };
+}
+
+async function verifyAutoPayIngestAuth(request, env) {
+  const suppliedSecret = String(request.headers.get("X-SMS-Secret") || "").trim();
+  if (suppliedSecret) {
+    const suppliedHash = await sha256Hex(suppliedSecret);
+    const envSecret = String(env.SMS_WEBHOOK_SECRET || "").trim();
+    if (envSecret) {
+      const envHash = await sha256Hex(envSecret);
+      if (timingSafeHexEqual(suppliedHash, envHash)) {
+        return { ok: true, actorUid: "sms_webhook_secret" };
+      }
+    }
+    const stored = await getSettingJson(env, AUTOPAY_SECRET_SETTING_KEY, null);
+    if (stored && typeof stored.hash === "string" && stored.hash.length === 64) {
+      if (timingSafeHexEqual(suppliedHash, stored.hash)) {
+        return { ok: true, actorUid: stored.createdBy || "sms_webhook_secret" };
+      }
+    }
+    return { ok: false, error: json({ success: false, message: "Invalid X-SMS-Secret header." }, 401) };
+  }
+
+  // Fallback: allow Admin / Super Admin Bearer JWT
+  const authHeader = String(request.headers.get("Authorization") || "");
+  if (authHeader.startsWith("Bearer ")) {
+    const auth = await requireAuth(request, env);
+    if (auth.error) return { ok: false, error: auth.error };
+    const role = String(auth.user.role || "").toUpperCase();
+    if (role !== "ADMIN" && role !== "SUPER_ADMIN") {
+      return { ok: false, error: forbidden() };
+    }
+    return { ok: true, actorUid: auth.user.uid };
+  }
+
+  return { ok: false, error: json({ success: false, message: "X-SMS-Secret header or Admin Bearer token required." }, 401) };
+}
+
+async function verifyAndCreditPaymentPair(env, smsRow, reqRow) {
+  if (!smsRow || !reqRow) return { matched: false };
+  if (safeBool(smsRow.consumed) || String(reqRow.status || "").toUpperCase() !== "PENDING") {
+    return { matched: false };
+  }
+  const smsMethod = normalizeAutoPayMethod(smsRow.provider);
+  const reqMethod = normalizeAutoPayMethod(reqRow.method);
+  if (!smsMethod || smsMethod !== reqMethod) return { matched: false };
+  if (normalizeSmsTrxId(smsRow.trx_id) !== normalizeSmsTrxId(reqRow.trx_id)) return { matched: false };
+
+  const smsAmount = roundMoney(smsRow.amount_bdt);
+  const expectedTotal = roundMoney(reqRow.expected_total_bdt > 0 ? reqRow.expected_total_bdt : reqRow.amount_bdt);
+  if (Math.abs(smsAmount - expectedTotal) >= 0.02) return { matched: false };
+  if (!phonesMatchLoose(smsRow.sender_mobile, reqRow.sender_mobile)) return { matched: false };
+
+  const verifiedAt = nowIso();
+  const feeBdt = Math.max(0, roundMoney(reqRow.fee_bdt));
+  const creditAmount = Math.max(0, roundMoney(reqRow.amount_bdt));
+
+  // Atomically claim SMS log first
+  const claimSms = await env.DB.prepare(
+    "UPDATE sms_payment_logs SET consumed = 1, matched_uid = ?, matched_ref = ? WHERE id = ? AND consumed = 0"
+  ).bind(reqRow.uid, reqRow.id, smsRow.id).run();
+  if (!claimSms?.meta?.changes) return { matched: false };
+
+  // Atomically claim payment request second; roll back SMS claim if request already moved
+  const claimReq = await env.DB.prepare(
+    "UPDATE payment_requests SET status = 'VERIFIED', matched_sms_id = ?, credited_bdt = ?, verified_at_iso = ? WHERE id = ? AND status = 'PENDING'"
+  ).bind(smsRow.id, creditAmount, verifiedAt, reqRow.id).run();
+  if (!claimReq?.meta?.changes) {
+    await env.DB.prepare("UPDATE sms_payment_logs SET consumed = 0, matched_uid = NULL, matched_ref = NULL WHERE id = ?")
+      .bind(smsRow.id).run();
+    return { matched: false };
+  }
+
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?")
+    .bind(creditAmount, reqRow.uid).run();
+  await insertTx(
+    env,
+    reqRow.uid,
+    "LOCAL_DEPOSIT",
+    `AutoPay Deposit via ${reqMethod} (${reqRow.trx_id})`,
+    creditAmount,
+    true,
+    feeBdt,
+    "COMPLETED",
+    reqRow.id
+  );
+  if (feeBdt > 0) {
+    await addCompanyProfit(env, "localPaymentFeesBdt", feeBdt);
+  }
+  await createNotification(
+    env,
+    reqRow.uid,
+    "Payment Verified",
+    `Your ${reqMethod} payment (TrxID: ${reqRow.trx_id}) is verified. ৳${creditAmount.toFixed(2)} has been added to your wallet.`,
+    "PAYMENT_VERIFIED",
+    reqRow.id
+  );
+  return { matched: true, requestId: reqRow.id, creditedBdt: creditAmount, feeBdt };
+}
+
+async function matchPendingPaymentForSms(env, smsRow) {
+  if (!smsRow || safeBool(smsRow.consumed)) return { matched: false };
+  const method = normalizeAutoPayMethod(smsRow.provider);
+  const trxId = normalizeSmsTrxId(smsRow.trx_id);
+  if (!method || !trxId) return { matched: false };
+  const reqRow = await safeFirst(
+    env,
+    "SELECT * FROM payment_requests WHERE method = ? AND UPPER(trx_id) = ? AND status = 'PENDING' LIMIT 1",
+    [method, trxId]
+  );
+  if (!reqRow) return { matched: false };
+  return await verifyAndCreditPaymentPair(env, smsRow, reqRow);
+}
+
+async function matchSmsForPaymentRequest(env, reqRow) {
+  if (!reqRow || String(reqRow.status || "").toUpperCase() !== "PENDING") return { matched: false };
+  const method = normalizeAutoPayMethod(reqRow.method);
+  const trxId = normalizeSmsTrxId(reqRow.trx_id);
+  if (!method || !trxId) return { matched: false };
+  const smsRow = await safeFirst(
+    env,
+    "SELECT * FROM sms_payment_logs WHERE UPPER(provider) = ? AND UPPER(trx_id) = ? AND consumed = 0 LIMIT 1",
+    [method, trxId]
+  );
+  if (!smsRow) return { matched: false };
+  return await verifyAndCreditPaymentPair(env, smsRow, reqRow);
+}
+
+async function handleAutoPaySmsIngest(request, env) {
+  const auth = await verifyAutoPayIngestAuth(request, env);
+  if (!auth.ok) return auth.error;
+
+  const b = await readJson(request);
+  const provider = normalizeAutoPayMethod(b.provider || b.method);
+  if (!provider) {
+    return json({ success: false, message: "Unsupported payment provider." }, 400);
+  }
+  const sender = String(b.sender || b.senderId || provider).trim().slice(0, 60);
+  const senderMobile = normalizeBdPhone(b.senderMobile || "");
+  const trxId = normalizeSmsTrxId(b.trxId);
+  const amount = roundMoney(b.amountBdt);
+  const rawBody = String(b.rawBody || "").slice(0, 1000);
+  const rawTs = safeInt(b.rawTimestampMs, Date.now());
+  if (!trxId || trxId.length < 6 || amount <= 0) {
+    return json({ success: false, message: "Valid TrxID (6+ chars) and positive amount are required." }, 400);
+  }
+
+  const id = `sms_${crypto.randomUUID().slice(0, 10)}`;
+  const res = await env.DB.prepare(`
+    INSERT OR IGNORE INTO sms_payment_logs (id, provider, sender, sender_mobile, trx_id, amount_bdt, raw_body, raw_timestamp_ms, ingested_by_uid, consumed, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `).bind(id, provider, sender, senderMobile, trxId, amount, rawBody, rawTs > 0 ? rawTs : Date.now(), auth.actorUid, nowIso()).run();
+  const inserted = Boolean(res?.meta?.changes && res.meta.changes > 0);
+
+  // Backfill sender_mobile/raw_body if legacy row lacked them
+  if (!inserted && (senderMobile || rawBody)) {
+    await env.DB.prepare(`
+      UPDATE sms_payment_logs
+      SET sender_mobile = CASE WHEN TRIM(sender_mobile) = '' THEN ? ELSE sender_mobile END,
+          raw_body = CASE WHEN TRIM(raw_body) = '' THEN ? ELSE raw_body END
+      WHERE UPPER(trx_id) = ?
+    `).bind(senderMobile, rawBody, trxId).run();
+  }
+
+  const smsRow = await safeFirst(env, "SELECT * FROM sms_payment_logs WHERE UPPER(trx_id) = ?", [trxId]);
+  const matchResult = smsRow && !safeBool(smsRow.consumed)
+    ? await matchPendingPaymentForSms(env, smsRow)
+    : { matched: false };
+
+  return json({
+    success: true,
+    message: matchResult.matched
+      ? `SMS received and matched payment request ${matchResult.requestId}.`
+      : inserted
+        ? "SMS stored and waiting for matching user payment request."
+        : "SMS already logged.",
+    data: {
+      inserted,
+      duplicate: !inserted,
+      matched: Boolean(matchResult.matched),
+      matchedRequestId: matchResult.requestId || null,
+      creditedBdt: matchResult.creditedBdt || 0,
+      provider,
+      trxId,
+      amountBdt: amount,
+      senderMobile
+    }
+  });
+}
+
+async function handleAutoPaySubmitRequest(actor, request, env) {
+  const b = await readJson(request);
+  const method = normalizeAutoPayMethod(b.method);
+  const amountBdt = roundMoney(b.amountBdt);
+  const senderMobile = normalizeBdPhone(b.senderMobile || "");
+  const trxId = normalizeSmsTrxId(b.trxId);
+  const purpose = String(b.purpose || "DEPOSIT").trim().slice(0, 60) || "DEPOSIT";
+
+  if (!method) {
+    return json({ success: false, message: "Please select a valid payment method (bKash, Nagad, Upay, or Rocket)." }, 400);
+  }
+  if (amountBdt <= 0) {
+    return json({ success: false, message: "Please enter a valid positive amount." }, 400);
+  }
+  if (!trxId || trxId.length < 6) {
+    return json({ success: false, message: "Please enter a valid Transaction ID (at least 6 characters)." }, 400);
+  }
+  if (senderMobile && senderMobile.length < 10) {
+    return json({ success: false, message: "Please enter a valid sender mobile number." }, 400);
+  }
+
+  const rates = await getSettingJson(env, "rates_config", { localPaymentFlatFeeBdt: 0.0 });
+  const feeBdt = Math.max(0, roundMoney(rates.localPaymentFlatFeeBdt));
+  const expectedTotalBdt = roundMoney(amountBdt + feeBdt);
+
+  const existing = await safeFirst(
+    env,
+    "SELECT * FROM payment_requests WHERE method = ? AND UPPER(trx_id) = ? LIMIT 1",
+    [method, trxId]
+  );
+  if (existing) {
+    const existingStatus = String(existing.status || "").toUpperCase();
+    if (existingStatus === "VERIFIED") {
+      return json({ success: false, message: "This Transaction ID has already been verified." }, 409);
+    }
+    if (existing.uid !== actor.uid) {
+      return json({ success: false, message: "This Transaction ID has already been submitted by another user." }, 409);
+    }
+    if (existingStatus === "REJECTED") {
+      return json({ success: false, message: "This Transaction ID was previously rejected. Contact support if needed." }, 409);
+    }
+    // Same user & still PENDING: re-attempt matching with any newly arrived SMS
+    const retryMatch = await matchSmsForPaymentRequest(env, existing);
+    const refreshedReq = await safeFirst(env, "SELECT * FROM payment_requests WHERE id = ?", [existing.id]);
+    const refreshedUser = retryMatch.matched
+      ? await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first()
+      : null;
+    return json({
+      success: true,
+      message: retryMatch.matched
+        ? `Payment verified! ৳${safeNum(retryMatch.creditedBdt, 0).toFixed(2)} added to your wallet.`
+        : "Your payment request is already pending automatic SMS verification.",
+      data: {
+        request: mapPaymentRequest(refreshedReq),
+        verified: Boolean(retryMatch.matched),
+        profile: refreshedUser ? mapUser(refreshedUser) : null
+      }
+    });
+  }
+
+  const id = `payreq_${crypto.randomUUID().slice(0, 10)}`;
+  await env.DB.prepare(`
+    INSERT INTO payment_requests (
+      id, uid, user_name, method, amount_bdt, fee_bdt, expected_total_bdt,
+      sender_mobile, trx_id, purpose, status, credited_bdt, created_at_iso, created_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0.0, ?, ?)
+  `).bind(
+    id, actor.uid, String(actor.name || "Member"), method, amountBdt, feeBdt, expectedTotalBdt,
+    senderMobile, trxId, purpose, nowIso(), Date.now()
+  ).run();
+
+  const created = await safeFirst(env, "SELECT * FROM payment_requests WHERE id = ?", [id]);
+  const matchResult = await matchSmsForPaymentRequest(env, created);
+  const finalReq = await safeFirst(env, "SELECT * FROM payment_requests WHERE id = ?", [id]);
+  const updatedUser = matchResult.matched
+    ? await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(actor.uid).first()
+    : null;
+
+  return json({
+    success: true,
+    message: matchResult.matched
+      ? `Payment verified automatically! ৳${safeNum(matchResult.creditedBdt, 0).toFixed(2)} added to your wallet.`
+      : "Payment request submitted as PENDING. It will verify automatically when the payment SMS arrives.",
+    data: {
+      request: mapPaymentRequest(finalReq),
+      verified: Boolean(matchResult.matched),
+      profile: updatedUser ? mapUser(updatedUser) : null
+    }
+  });
+}
+
+async function handleAutoPayMyRequests(actor, env) {
+  const rows = await safeSelect(
+    env,
+    "SELECT * FROM payment_requests WHERE uid = ? ORDER BY created_at_ms DESC LIMIT 50",
+    [actor.uid]
+  );
+  return json({ success: true, data: rows.map(mapPaymentRequest) });
+}
+
+async function handleAdminAutoPayListRequests(actor, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
+  const rows = await safeSelect(
+    env,
+    "SELECT * FROM payment_requests ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, created_at_ms DESC LIMIT 150"
+  );
+  return json({ success: true, data: rows.map(mapPaymentRequest) });
+}
+
+async function handleAdminAutoPayReviewRequest(actor, request, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
+  const b = await readJson(request);
+  const requestId = String(b.requestId || "").trim();
+  const action = String(b.action || "").trim().toUpperCase();
+  if (!requestId || !["APPROVE", "REJECT"].includes(action)) {
+    return json({ success: false, message: "requestId and action (APPROVE or REJECT) are required." }, 400);
+  }
+  const reqRow = await safeFirst(env, "SELECT * FROM payment_requests WHERE id = ?", [requestId]);
+  if (!reqRow) return json({ success: false, message: "Payment request not found." }, 404);
+  if (String(reqRow.status || "").toUpperCase() !== "PENDING") {
+    return json({ success: false, message: `Request is already ${reqRow.status}.` }, 409);
+  }
+
+  if (action === "REJECT") {
+    const upd = await env.DB.prepare(
+      "UPDATE payment_requests SET status = 'REJECTED', verified_at_iso = ? WHERE id = ? AND status = 'PENDING'"
+    ).bind(nowIso(), requestId).run();
+    if (!upd?.meta?.changes) return json({ success: false, message: "Request already processed." }, 409);
+    await createNotification(
+      env,
+      reqRow.uid,
+      "Payment Request Rejected",
+      `Your ${reqRow.method} payment request (TrxID: ${reqRow.trx_id}) was rejected by admin.`,
+      "PAYMENT_REJECTED",
+      requestId
+    );
+    await logAudit(env, actor, "REJECT_AUTOPAY", reqRow.uid, `Rejected ${reqRow.method} ${reqRow.trx_id}`);
+    const finalRow = await safeFirst(env, "SELECT * FROM payment_requests WHERE id = ?", [requestId]);
+    return json({ success: true, message: "Payment request rejected.", data: mapPaymentRequest(finalRow) });
+  }
+
+  const creditAmount = Math.max(0, roundMoney(reqRow.amount_bdt));
+  const feeBdt = Math.max(0, roundMoney(reqRow.fee_bdt));
+  const upd = await env.DB.prepare(
+    "UPDATE payment_requests SET status = 'VERIFIED', credited_bdt = ?, verified_at_iso = ? WHERE id = ? AND status = 'PENDING'"
+  ).bind(creditAmount, nowIso(), requestId).run();
+  if (!upd?.meta?.changes) return json({ success: false, message: "Request already processed." }, 409);
+
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?")
+    .bind(creditAmount, reqRow.uid).run();
+  await insertTx(
+    env,
+    reqRow.uid,
+    "LOCAL_DEPOSIT",
+    `AutoPay Deposit via ${reqRow.method} (${reqRow.trx_id}) [Manual Approval]`,
+    creditAmount,
+    true,
+    feeBdt,
+    "COMPLETED",
+    requestId
+  );
+  if (feeBdt > 0) await addCompanyProfit(env, "localPaymentFeesBdt", feeBdt);
+  await createNotification(
+    env,
+    reqRow.uid,
+    "Payment Verified",
+    `Your ${reqRow.method} payment (TrxID: ${reqRow.trx_id}) was approved. ৳${creditAmount.toFixed(2)} added to your wallet.`,
+    "PAYMENT_VERIFIED",
+    requestId
+  );
+  await logAudit(env, actor, "APPROVE_AUTOPAY", reqRow.uid, `Approved ${reqRow.method} ${reqRow.trx_id} for ৳${creditAmount.toFixed(2)}`);
+  const finalRow = await safeFirst(env, "SELECT * FROM payment_requests WHERE id = ?", [requestId]);
+  return json({ success: true, message: "Payment request approved and wallet credited.", data: mapPaymentRequest(finalRow) });
+}
+
+async function handleAdminAutoPaySecretStatus(actor, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
+  const stored = await getSettingJson(env, AUTOPAY_SECRET_SETTING_KEY, null);
+  const envConfigured = Boolean(String(env.SMS_WEBHOOK_SECRET || "").trim());
+  const dbConfigured = Boolean(stored && typeof stored.hash === "string" && stored.hash.length === 64);
+  return json({
+    success: true,
+    data: {
+      configured: envConfigured || dbConfigured,
+      envConfigured,
+      updatedAtIso: stored?.updatedAtIso || ""
+    }
+  });
+}
+
+async function handleAdminAutoPayRotateSecret(actor, env) {
+  if (!["ADMIN", "SUPER_ADMIN"].includes(String(actor.role || "").toUpperCase())) return forbidden();
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const rawSecret = Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join("");
+  const hash = await sha256Hex(rawSecret);
+  const updatedAtIso = nowIso();
+  await env.DB.prepare("INSERT OR REPLACE INTO app_settings (key, value_json) VALUES (?, ?)")
+    .bind(AUTOPAY_SECRET_SETTING_KEY, JSON.stringify({ hash, updatedAtIso, createdBy: actor.uid })).run();
+  await logAudit(env, actor, "ROTATE_AUTOPAY_SECRET", null, "Rotated SMS AutoPay webhook secret key");
+  return json({
+    success: true,
+    message: "New SMS webhook secret generated. Save it securely on your Admin device.",
+    data: { secretKey: rawSecret, updatedAtIso }
+  });
+}
+
 

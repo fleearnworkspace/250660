@@ -581,8 +581,10 @@ CREATE TABLE IF NOT EXISTS sms_payment_logs (
   id TEXT PRIMARY KEY,
   provider TEXT NOT NULL,
   sender TEXT NOT NULL,
+  sender_mobile TEXT NOT NULL DEFAULT '',
   trx_id TEXT UNIQUE NOT NULL,
   amount_bdt REAL NOT NULL,
+  raw_body TEXT NOT NULL DEFAULT '',
   raw_timestamp_ms INTEGER NOT NULL DEFAULT 0,
   ingested_by_uid TEXT NOT NULL DEFAULT '',
   consumed INTEGER NOT NULL DEFAULT 0,
@@ -590,6 +592,30 @@ CREATE TABLE IF NOT EXISTS sms_payment_logs (
   matched_ref TEXT,
   created_at_iso TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS payment_requests (
+  id TEXT PRIMARY KEY,
+  uid TEXT NOT NULL,
+  user_name TEXT NOT NULL DEFAULT '',
+  method TEXT NOT NULL,
+  amount_bdt REAL NOT NULL,
+  fee_bdt REAL NOT NULL DEFAULT 0.0,
+  expected_total_bdt REAL NOT NULL,
+  sender_mobile TEXT NOT NULL DEFAULT '',
+  trx_id TEXT NOT NULL,
+  purpose TEXT NOT NULL DEFAULT 'DEPOSIT',
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  matched_sms_id TEXT,
+  credited_bdt REAL NOT NULL DEFAULT 0.0,
+  verified_at_iso TEXT,
+  created_at_iso TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (method, trx_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_requests_trx_method ON payment_requests (method, trx_id);
+CREATE INDEX IF NOT EXISTS idx_payment_requests_uid_time ON payment_requests (uid, created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_payment_requests_status ON payment_requests (status, created_at_ms DESC);
 
 CREATE TABLE IF NOT EXISTS freelance_gigs (
   id TEXT PRIMARY KEY,

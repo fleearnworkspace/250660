@@ -310,4 +310,88 @@ class FleearnDomainTest {
         val baseUrl = com.example.data.remote.NetworkModule.normalizedBaseUrl()
         assertEquals("https://250660.fleearnworkspace.workers.dev/", baseUrl)
     }
+
+    @Test
+    fun paymentSmsParser_parsesAllBangladeshiProvidersAndIgnoresRefCollisionOrOutgoing() {
+        // 1. bKash Send Money received
+        val bkash = com.example.core.payments.PaymentSmsParser.parse(
+            senderRaw = "bKash",
+            bodyRaw = "You have received Tk 505.00 from 01712345678. Fee Tk 0.00. Balance Tk 1,505.00. TrxID BJK12345AB at 22/12/2026 14:30",
+            timestampMs = 1700000000000L
+        )
+        assertNotNull(bkash)
+        assertEquals("BKASH", bkash!!.provider)
+        assertEquals("BJK12345AB", bkash.trxId)
+        assertEquals(505.0, bkash.amountBdt, 0.001)
+
+        // 2. Nagad with Ref BEFORE TxnID — MUST capture TxnID, NOT Ref!
+        val nagad = com.example.core.payments.PaymentSmsParser.parse(
+            senderRaw = "16167",
+            bodyRaw = "Money Received. Amount: Tk 305.00 Sender: 01812345678 Ref: USERREF99 TxnID: 72AB12CD Balance: Tk 2,305.00",
+            timestampMs = 1700000001000L
+        )
+        assertNotNull(nagad)
+        assertEquals("NAGAD", nagad!!.provider)
+        assertEquals("72AB12CD", nagad.trxId)
+        assertEquals(305.0, nagad.amountBdt, 0.001)
+
+        // 3. Rocket / DBBL
+        val rocket = com.example.core.payments.PaymentSmsParser.parse(
+            senderRaw = "16216",
+            bodyRaw = "Tk1,005.00 received from 017123456789. Fee:Tk0.00. Balance:Tk5,005.00. TrxID:1234567890",
+            timestampMs = 1700000002000L
+        )
+        assertNotNull(rocket)
+        assertEquals("ROCKET", rocket!!.provider)
+        assertEquals("1234567890", rocket.trxId)
+        assertEquals(1005.0, rocket.amountBdt, 0.001)
+
+        // 4. Upay
+        val upay = com.example.core.payments.PaymentSmsParser.parse(
+            senderRaw = "16268",
+            bodyRaw = "You have received Tk. 205.00 from 01911223344. Trx ID: UPAY998877. Balance Tk 900.00",
+            timestampMs = 1700000003000L
+        )
+        assertNotNull(upay)
+        assertEquals("UPAY", upay!!.provider)
+        assertEquals("UPAY998877", upay.trxId)
+        assertEquals(205.0, upay.amountBdt, 0.001)
+
+        // 5. Cellfin / IBBL (16259)
+        val cellfin = com.example.core.payments.PaymentSmsParser.parse(
+            senderRaw = "16259",
+            bodyRaw = "CellFin: Your A/C credited with BDT 1505.00. RRN: 654321987654. Avl Bal BDT 9999.00",
+            timestampMs = 1700000004000L
+        )
+        assertNotNull(cellfin)
+        assertEquals("CELLFIN", cellfin!!.provider)
+        assertEquals("654321987654", cellfin.trxId)
+        assertEquals(1505.0, cellfin.amountBdt, 0.001)
+
+        // 6. Bangla digits & phrasing
+        val bn = com.example.core.payments.PaymentSmsParser.parse(
+            senderRaw = "16247",
+            bodyRaw = "আপনি ০১৭১২৩৪৫৬৭৮ থেকে ৫০৫.০০ টাকা পেয়েছেন। ব্যালেন্স ১৫০৫.০০ টাকা। ট্রানজেকশন আইডি: BNAB123456",
+            timestampMs = 1700000005000L
+        )
+        assertNotNull(bn)
+        assertEquals("BKASH", bn!!.provider)
+        assertEquals("BNAB123456", bn.trxId)
+        assertEquals(505.0, bn.amountBdt, 0.001)
+
+        // 7. Outgoing SMS MUST be rejected
+        val outgoing = com.example.core.payments.PaymentSmsParser.parse(
+            senderRaw = "bKash",
+            bodyRaw = "Send Money Tk 500.00 to 01712345678 successful. Fee Tk 5.00. Balance Tk 1,000.00. TrxID OUT123456",
+            timestampMs = 1700000006000L
+        )
+        assertNull(outgoing)
+
+        val outgoingCashOut = com.example.core.payments.PaymentSmsParser.parse(
+            senderRaw = "16247",
+            bodyRaw = "Cash Out Tk 1,000.00 to 01712345678 successful. TrxID COUT998877",
+            timestampMs = 1700000007000L
+        )
+        assertNull(outgoingCashOut)
+    }
 }
