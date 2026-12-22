@@ -662,12 +662,6 @@ async function handleLogin(request, env) {
       message: "PUBLISHER_LOCATION_REQUIRED:Location permission and GPS are mandatory to sign in as a Publisher."
     }, 400);
   }
-  if (roleUpper === "USER" && !safeBool(user.first_login_location_done) && !hasValidCoords) {
-    return json({
-      success: false,
-      message: "USER_FIRST_LOGIN_LOCATION_REQUIRED:Please allow location access once for your first login verification."
-    }, 400);
-  }
 
   if (hasValidCoords) {
     await saveUserLocationPoint(env, user.uid, Number(b.latitude), Number(b.longitude), b.locationAddress || b.address || "", "LOGIN");

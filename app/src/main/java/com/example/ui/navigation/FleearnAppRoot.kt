@@ -209,17 +209,17 @@ fun FleearnAppRoot(
         }
     }
 
-    // Regular Users: Mandatory Location & GPS on FIRST login only (when firstLoginLocationDone == false).
+    // Regular Users: Location is completely optional — only offer a skippable prompt after a fresh login.
     LaunchedEffect(
         state.pendingUserPostLoginLocationUid,
         state.currentUser?.uid,
         state.currentUser?.firstLoginLocationDone
     ) {
         val user = state.currentUser
-        val needsFirstLoginLocation = user != null &&
+        val shouldPromptOptionalLocation = user != null &&
             user.role == UserRole.USER &&
-            (!user.firstLoginLocationDone || state.pendingUserPostLoginLocationUid == user.uid)
-        if (!needsFirstLoginLocation || user == null) {
+            state.pendingUserPostLoginLocationUid == user.uid
+        if (!shouldPromptOptionalLocation || user == null) {
             showUserPostLoginLocationDialog = false
             return@LaunchedEffect
         }
@@ -232,11 +232,9 @@ fun FleearnAppRoot(
                     address = captured.address,
                     eventType = "LOGIN"
                 )
-                showUserPostLoginLocationDialog = false
-                viewModel.dismissUserPostLoginLocationPrompt()
-            } else {
-                showUserPostLoginLocationDialog = true
             }
+            showUserPostLoginLocationDialog = false
+            viewModel.dismissUserPostLoginLocationPrompt()
         } else {
             showUserPostLoginLocationDialog = true
         }
@@ -788,10 +786,10 @@ fun FleearnAppRoot(
                 if (
                     showUserPostLoginLocationDialog &&
                     currentForLoc?.role == UserRole.USER &&
-                    (!currentForLoc.firstLoginLocationDone || state.pendingUserPostLoginLocationUid == currentForLoc.uid)
+                    state.pendingUserPostLoginLocationUid == currentForLoc.uid
                 ) {
                     UserPostLoginLocationDialog(
-                        mandatory = !currentForLoc.firstLoginLocationDone,
+                        mandatory = false,
                         onLocationCaptured = { lat, lng, addr ->
                             viewModel.syncUserLocation(
                                 latitude = lat,
@@ -803,10 +801,8 @@ fun FleearnAppRoot(
                             viewModel.dismissUserPostLoginLocationPrompt()
                         },
                         onSkip = {
-                            if (currentForLoc.firstLoginLocationDone) {
-                                showUserPostLoginLocationDialog = false
-                                viewModel.dismissUserPostLoginLocationPrompt()
-                            }
+                            showUserPostLoginLocationDialog = false
+                            viewModel.dismissUserPostLoginLocationPrompt()
                         }
                     )
                 }
@@ -952,7 +948,7 @@ private fun PublisherContinuousLocationBlockerOverlay(
 
 @Composable
 private fun UserPostLoginLocationDialog(
-    mandatory: Boolean = true,
+    mandatory: Boolean = false,
     onLocationCaptured: (latitude: Double, longitude: Double, address: String) -> Unit,
     onSkip: () -> Unit
 ) {
@@ -1004,15 +1000,11 @@ private fun UserPostLoginLocationDialog(
             if (isGpsOn) {
                 attemptCaptureAndFinish()
             } else {
-                statusNote = "Permission granted. Please turn ON GPS to complete first login."
+                statusNote = "Permission granted. You can turn ON GPS to share location or tap Skip."
             }
         } else {
             permissionDeniedOnce = true
-            statusNote = if (mandatory) {
-                "Location permission and GPS are mandatory for your first login. Please tap Allow Location or enable it in App Settings."
-            } else {
-                "Location permission was not granted."
-            }
+            statusNote = "Location access is optional. You can skip and continue using the app normally."
         }
     }
 
@@ -1038,24 +1030,20 @@ private fun UserPostLoginLocationDialog(
         icon = {
             Icon(
                 imageVector = Icons.Outlined.MyLocation,
-                contentDescription = "First Login Location Required",
+                contentDescription = "Optional Location Sharing",
                 tint = FleearnMagentaBright
             )
         },
         title = {
             Text(
-                text = if (mandatory) "Location & GPS Required" else "Share Login Location",
+                text = "Share Location (Optional)",
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = if (mandatory) {
-                        "Location permission and GPS are mandatory for your first login. Once verified, it will no longer be required on future logins."
-                    } else {
-                        "Please allow location access once to share your current login location."
-                    },
+                    text = "Sharing your location is optional. You can allow it if you want, or tap Skip and use the app normally.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1070,15 +1058,15 @@ private fun UserPostLoginLocationDialog(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Location Permission: ${if (hasPerm) "Allowed" else if (mandatory) "Required" else "Not Allowed"}",
+                            text = "Location Permission: ${if (hasPerm) "Allowed" else "Optional (Off)"}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (hasPerm) ext.profitGreen else MaterialTheme.colorScheme.error,
+                            color = if (hasPerm) ext.profitGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Phone GPS: ${if (isGpsOn) "ON" else if (mandatory) "Required (OFF)" else "OFF"}",
+                            text = "Phone GPS: ${if (isGpsOn) "ON" else "OFF (Optional)"}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (isGpsOn) ext.profitGreen else MaterialTheme.colorScheme.error,
+                            color = if (isGpsOn) ext.profitGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
