@@ -190,6 +190,7 @@ export default {
 
       // --- User Home, Profile, 2FA, Plans & Wallet ---
       if (method === "GET" && path === "/api/v1/user/home") return await handleHomeFeed(actor, env);
+      if (method === "POST" && path === "/api/v1/user/activity-ping") return await handleActivityPing(actor, request, env);
       if (method === "PUT" && path === "/api/v1/user/profile") return await handleUpdateProfile(actor, request, env);
       if (method === "POST" && path === "/api/v1/user/location") return await handleUpdateLocation(actor, request, env);
       if (method === "PUT" && path === "/api/v1/user/pin") return await handleUpdatePin(actor, request, env);
@@ -249,6 +250,45 @@ export default {
       if (method === "POST" && path === "/api/v1/autopay/requests") return await handleAutoPaySubmitRequest(actor, request, env);
       if (method === "GET" && path === "/api/v1/autopay/requests/mine") return await handleAutoPayMyRequests(actor, env);
 
+      // --- P2P FSD Deposit Marketplace & Escrow Orders ---
+      if (method === "GET" && path === "/api/v1/p2p/ads") return await handleGetP2pAds(actor, env);
+      if (method === "POST" && path === "/api/v1/p2p/ads") return await handleCreateP2pAd(actor, request, env);
+      if (method === "GET" && path === "/api/v1/p2p/seller/summary") return await handleGetP2pSellerSummary(actor, env);
+      if (method === "POST" && path.startsWith("/api/v1/p2p/ads/") && path.endsWith("/toggle")) {
+        const adId = path.split("/")[4];
+        return await handleToggleP2pAd(actor, adId, env);
+      }
+      if (method === "POST" && path === "/api/v1/p2p/orders") return await handlePlaceP2pOrder(actor, request, env);
+      if (method === "GET" && path === "/api/v1/p2p/orders/mine") return await handleGetMyP2pOrders(actor, env);
+      if (method === "GET" && path.startsWith("/api/v1/p2p/orders/") && path.endsWith("/messages")) {
+        const oid = path.split("/")[4];
+        return await handleGetP2pOrderMessages(actor, oid, env);
+      }
+      if (method === "POST" && path.startsWith("/api/v1/p2p/orders/") && path.endsWith("/messages")) {
+        const oid = path.split("/")[4];
+        return await handleSendP2pOrderMessage(actor, oid, request, env);
+      }
+      if (method === "POST" && path.startsWith("/api/v1/p2p/orders/") && path.endsWith("/mark-paid")) {
+        const oid = path.split("/")[4];
+        return await handleMarkP2pOrderPaid(actor, oid, env);
+      }
+      if (method === "POST" && path.startsWith("/api/v1/p2p/orders/") && path.endsWith("/not-received")) {
+        const oid = path.split("/")[4];
+        return await handleP2pOrderNotReceived(actor, oid, env);
+      }
+      if (method === "POST" && path.startsWith("/api/v1/p2p/orders/") && path.endsWith("/release")) {
+        const oid = path.split("/")[4];
+        return await handleReleaseP2pOrder(actor, oid, env);
+      }
+      if (method === "POST" && path.startsWith("/api/v1/p2p/orders/") && path.endsWith("/cancel")) {
+        const oid = path.split("/")[4];
+        return await handleCancelP2pOrder(actor, oid, env);
+      }
+      if (method === "GET" && path.startsWith("/api/v1/p2p/orders/") && path.split("/").length === 5) {
+        const oid = path.split("/")[4];
+        return await handleGetP2pOrder(actor, oid, env);
+      }
+
       // --- Freelancing Gigs, Escrow Orders & Courses ---
       if (method === "GET" && path === "/api/v1/freelance/gigs") return await handleGetFreelanceGigs(url, env);
       if (method === "GET" && path === "/api/v1/freelance/gigs/mine") return await handleGetMyFreelanceGigs(actor, env);
@@ -295,9 +335,15 @@ export default {
       if (method === "POST" && path === "/api/v1/publisher/jobs/submissions/review") return await handlePublisherReviewJobSubmission(actor, request, env);
       if (method === "POST" && path === "/api/v1/publisher/orders/confirm") return await handlePublisherConfirmOrder(actor, request, env);
 
-      // --- Discover E2E, Stories, Admins & Groups ---
+      // --- Discover E2E, Stories, Privacy, Block, Mute, Admins & Groups ---
       if (method === "POST" && path === "/api/v1/discover/public-key") return await handlePublishE2EKey(actor, request, env);
       if (method === "GET" && path === "/api/v1/discover/user") return await handleLookupPeer(actor, url, env);
+      if (method === "GET" && path === "/api/v1/discover/privacy") return await handleGetDiscoverPrivacy(actor, env);
+      if (method === "PUT" && path === "/api/v1/discover/privacy") return await handleUpdateDiscoverPrivacy(actor, request, env);
+      if (method === "GET" && path === "/api/v1/discover/blocks") return await handleGetBlockedUsers(actor, env);
+      if (method === "POST" && path === "/api/v1/discover/block") return await handleBlockUser(actor, request, env);
+      if (method === "POST" && path === "/api/v1/discover/unblock") return await handleUnblockUser(actor, request, env);
+      if (method === "POST" && path === "/api/v1/discover/mute") return await handleToggleMuteChat(actor, request, env);
       if (method === "POST" && path === "/api/v1/discover/relay") return await handleSendRelay(actor, request, env);
       if (method === "GET" && path === "/api/v1/discover/relay/poll") return await handlePollRelay(actor, env);
       if (method === "GET" && path === "/api/v1/discover/stories") return await handleGetStories(env);
@@ -500,6 +546,11 @@ async function ensureAllTables(env) {
       `INSERT OR IGNORE INTO topup_games (id, name, unit_label, active) VALUES ('game_bs', 'Bloodstrike', 'Gold', 1)`,
       `CREATE TABLE IF NOT EXISTS roasting_submissions (id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL DEFAULT 'rc_default', uid TEXT NOT NULL, comment_text TEXT NOT NULL, reward_bdt REAL NOT NULL DEFAULT 1.0, status TEXT NOT NULL DEFAULT 'PENDING', date_key TEXT NOT NULL DEFAULT '', created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
       `CREATE INDEX IF NOT EXISTS idx_roasting_uid_time ON roasting_submissions (uid, created_at_ms DESC)`,
+      `CREATE TABLE IF NOT EXISTS blocked_users (blocker_uid TEXT NOT NULL, blocked_uid TEXT NOT NULL, blocked_name TEXT NOT NULL DEFAULT '', created_at_iso TEXT NOT NULL, PRIMARY KEY (blocker_uid, blocked_uid))`,
+      `CREATE TABLE IF NOT EXISTS muted_chats (uid TEXT NOT NULL, peer_uid TEXT NOT NULL, PRIMARY KEY (uid, peer_uid))`,
+      `CREATE TABLE IF NOT EXISTS p2p_ads (id TEXT PRIMARY KEY, seller_uid TEXT NOT NULL, org_name TEXT NOT NULL DEFAULT '', org_logo_url TEXT, rate_bdt REAL NOT NULL, release_minutes INTEGER NOT NULL DEFAULT 15, instructions TEXT NOT NULL DEFAULT '', banks_json TEXT NOT NULL DEFAULT '[]', active_days INTEGER NOT NULL DEFAULT 7, placement_fee_bdt REAL NOT NULL DEFAULT 10.7, active INTEGER NOT NULL DEFAULT 1, completed_count INTEGER NOT NULL DEFAULT 0, cancelled_count INTEGER NOT NULL DEFAULT 0, created_at_ms INTEGER NOT NULL DEFAULT 0, expires_at_ms INTEGER NOT NULL DEFAULT 0, created_at_iso TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS p2p_orders (id TEXT PRIMARY KEY, order_ref TEXT UNIQUE NOT NULL, ad_id TEXT NOT NULL, buyer_uid TEXT NOT NULL, buyer_name TEXT NOT NULL DEFAULT '', seller_uid TEXT NOT NULL, seller_name TEXT NOT NULL DEFAULT '', amount_fsd REAL NOT NULL, credit_bdt REAL NOT NULL, rate_bdt REAL NOT NULL, payable_bdt REAL NOT NULL, selected_bank TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'PENDING', payment_marked_at_ms INTEGER NOT NULL DEFAULT 0, not_received_count INTEGER NOT NULL DEFAULT 0, release_at_iso TEXT, created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
+      `CREATE TABLE IF NOT EXISTS p2p_order_messages (id TEXT PRIMARY KEY, order_id TEXT NOT NULL, sender_uid TEXT NOT NULL, sender_name TEXT NOT NULL DEFAULT '', message_type TEXT NOT NULL DEFAULT 'TEXT', content TEXT NOT NULL DEFAULT '', voice_duration_sec INTEGER NOT NULL DEFAULT 0, created_at_iso TEXT NOT NULL, created_at_ms INTEGER NOT NULL DEFAULT 0)`,
       `INSERT OR IGNORE INTO app_settings (key, value_json) VALUES ('roasting_campaign', '{"campaignId":"rc_default","title":"Daily Roasting Campaign","promptText":"Share your honest review or creative roast on today\\u0027s featured photo!","imageUrl":"","active":true,"rewardBdt":1.0,"updatedAtIso":"2026-12-21 00:00"}')`
     ];
 
@@ -772,6 +823,14 @@ async function ensureUsersTableColumns(env) {
     "ALTER TABLE roasting_submissions ADD COLUMN date_key TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE sms_payment_logs ADD COLUMN sender_mobile TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE sms_payment_logs ADD COLUMN raw_body TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE users ADD COLUMN privacy_block_messages INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN privacy_show_read_receipts INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE users ADD COLUMN privacy_show_typing INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE users ADD COLUMN privacy_show_last_seen INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE users ADD COLUMN privacy_show_photo INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE users ADD COLUMN last_seen_ms INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN daily_activity_seconds INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN daily_activity_date TEXT NOT NULL DEFAULT ''",
     "UPDATE users SET account_status = UPPER(account_status) WHERE account_status IS NOT NULL AND account_status != UPPER(account_status)",
     "UPDATE users SET role = UPPER(role) WHERE role IS NOT NULL AND role != UPPER(role)",
     "UPDATE users SET active_plan = UPPER(active_plan) WHERE active_plan IS NOT NULL AND active_plan != UPPER(active_plan)",
@@ -1552,10 +1611,16 @@ async function handleWithdraw(actor, request, env) {
   const freshActor = await enforcePlanLifecycle(env, actor);
   const { method, walletNumber, amountBdt, pin, bankDetails } = await readJson(request);
   if (!(await verifyPin(pin, freshActor.pin_salt, freshActor.pin_hash))) return json({ success: false, message: "Invalid PIN" }, 403);
-  const cfg = PLAN_CONFIG[freshActor.active_plan] || PLAN_CONFIG.NONE;
+  const roleUpper = normalizeEnum(freshActor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  const isPublisher = roleUpper === "PUBLISHER";
+  const cfg = isPublisher
+    ? { minWithdraw: 1000, maxWithdraw: 100000, monthlyLimit: 2 }
+    : (PLAN_CONFIG[freshActor.active_plan] || PLAN_CONFIG.NONE);
   const amount = Number(amountBdt || 0);
-  if (freshActor.active_plan === "NONE") return json({ success: false, message: "Activate a plan first" }, 400);
-  if (safeBool(freshActor.plan_expired)) return json({ success: false, message: "Your 30-day plan has expired. Renew plan to unlock withdrawals." }, 400);
+  if (!isPublisher) {
+    if (freshActor.active_plan === "NONE") return json({ success: false, message: "Activate a plan first" }, 400);
+    if (safeBool(freshActor.plan_expired)) return json({ success: false, message: "Your 30-day plan has expired. Renew plan to unlock withdrawals." }, 400);
+  }
 
   const banks = await getSettingJson(env, "withdraw_banks", {
     bkashEnabled: true, nagadEnabled: true, upayEnabled: true, redotpayEnabled: true,
@@ -1577,10 +1642,11 @@ async function handleWithdraw(actor, request, env) {
   }
 
   if (amount < cfg.minWithdraw || amount > cfg.maxWithdraw) {
-    return json({ success: false, message: `Withdraw range for ${freshActor.active_plan}: ${cfg.minWithdraw}-${cfg.maxWithdraw} BDT` }, 400);
+    const label = isPublisher ? "Publisher" : freshActor.active_plan;
+    return json({ success: false, message: `Withdraw range for ${label}: ${cfg.minWithdraw}-${cfg.maxWithdraw} BDT` }, 400);
   }
   if (cfg.monthlyLimit !== null && freshActor.monthly_withdrawals_used >= cfg.monthlyLimit) {
-    return json({ success: false, message: "Monthly withdrawal limit reached" }, 400);
+    return json({ success: false, message: `Monthly withdrawal limit (${cfg.monthlyLimit}/month) reached` }, 400);
   }
   const charge = amount <= 1000 ? 20 : amount < 2000 ? 30 : Math.ceil(amount / 1000) * 30;
   const totalDebit = amount + charge;
@@ -2355,14 +2421,16 @@ async function handleMyResellOrders(actor, env) {
 async function handleGetPublisherChat(actor, url, env) {
   const buyerUid = String(url.searchParams.get("buyerUid") || "").trim();
   const publisherUid = String(url.searchParams.get("publisherUid") || "").trim();
-  if (!buyerUid || !publisherUid) return json({ success: false, message: "Buyer and Publisher UIDs required" }, 400);
+  if (!buyerUid || !publisherUid) return json({ success: false, message: "Participant UIDs required" }, 400);
   if (actor.uid !== buyerUid && actor.uid !== publisherUid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) {
     return forbidden();
   }
   const rows = await safeSelect(
     env,
-    "SELECT * FROM publisher_chats WHERE buyer_uid = ? AND publisher_uid = ? ORDER BY created_at_iso ASC LIMIT 120",
-    [buyerUid, publisherUid]
+    `SELECT * FROM publisher_chats
+     WHERE (buyer_uid = ? AND publisher_uid = ?) OR (buyer_uid = ? AND publisher_uid = ?)
+     ORDER BY created_at_iso ASC LIMIT 160`,
+    [buyerUid, publisherUid, publisherUid, buyerUid]
   );
   return json({
     success: true,
@@ -2375,19 +2443,46 @@ async function handleGetPublisherChat(actor, url, env) {
 }
 
 async function handleSendPublisherChat(actor, request, env) {
+  const b = await readJson(request);
+  const buyerUid = String(b.buyerUid || "").trim();
+  const publisherUid = String(b.publisherUid || "").trim();
+  const contextId = String(b.contextId || "").trim();
+  if (!buyerUid || !publisherUid || !b.content) return json({ success: false, message: "Invalid chat message" }, 400);
+
   let freshActor = actor;
-  if (normalizeEnum(actor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER") === "USER") {
+  const actorRole = normalizeEnum(actor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  const isP2pOrDiscover = contextId.startsWith("p2p_");
+  if (actorRole === "USER" && !isP2pOrDiscover) {
     const gate = await requireActivePlan(env, actor);
     if (gate.error) return gate.error;
     freshActor = gate.user;
   }
-  const b = await readJson(request);
-  const buyerUid = String(b.buyerUid || "").trim();
-  const publisherUid = String(b.publisherUid || "").trim();
-  if (!buyerUid || !publisherUid || !b.content) return json({ success: false, message: "Invalid chat message" }, 400);
+
   if (freshActor.uid !== buyerUid && freshActor.uid !== publisherUid && !["ADMIN", "SUPER_ADMIN"].includes(freshActor.role)) {
     return forbidden();
   }
+
+  const peerUid = freshActor.uid === buyerUid ? publisherUid : buyerUid;
+  const blockRow = await safeFirst(
+    env,
+    "SELECT blocker_uid FROM blocked_users WHERE (blocker_uid = ? AND blocked_uid = ?) OR (blocker_uid = ? AND blocked_uid = ?)",
+    [freshActor.uid, peerUid, peerUid, freshActor.uid]
+  );
+  if (blockRow) {
+    return json({ success: false, message: "Messaging is unavailable because one of you has blocked the other." }, 403);
+  }
+  const peer = await safeFirst(env, "SELECT privacy_block_messages, role FROM users WHERE uid = ?", [peerUid]);
+  if (peer && safeBool(peer.privacy_block_messages) && !isP2pOrDiscover && !["ADMIN", "SUPER_ADMIN"].includes(actorRole)) {
+    const existing = await safeFirst(
+      env,
+      "SELECT id FROM publisher_chats WHERE (buyer_uid = ? AND publisher_uid = ?) OR (buyer_uid = ? AND publisher_uid = ?) LIMIT 1",
+      [buyerUid, publisherUid, publisherUid, buyerUid]
+    );
+    if (!existing) {
+      return json({ success: false, message: "Due to this user's privacy settings, you cannot message them." }, 403);
+    }
+  }
+
   const id = `pchat_${crypto.randomUUID().slice(0, 10)}`;
   const iso = nowIso();
   const mType = b.messageType === "VOICE" ? "VOICE" : "TEXT";
@@ -2395,11 +2490,11 @@ async function handleSendPublisherChat(actor, request, env) {
   await env.DB.prepare(`
     INSERT INTO publisher_chats (id, context_id, buyer_uid, publisher_uid, sender_uid, sender_name, message_type, content, voice_duration_sec, created_at_iso)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).bind(id, b.contextId || "", buyerUid, publisherUid, freshActor.uid, freshActor.name || freshActor.uid, mType, b.content, dur, iso).run();
+  `).bind(id, contextId, buyerUid, publisherUid, freshActor.uid, freshActor.name || freshActor.uid, mType, b.content, dur, iso).run();
   return json({
     success: true,
     data: {
-      id, contextId: b.contextId || "", buyerUid, publisherUid,
+      id, contextId, buyerUid, publisherUid,
       senderUid: freshActor.uid, senderName: freshActor.name || freshActor.uid,
       messageType: mType, content: b.content, voiceDurationSec: dur, createdAtIso: iso
     }
@@ -2665,7 +2760,13 @@ async function handlePublishE2EKey(actor, request, env) {
 
 async function handleLookupPeer(actor, url, env) {
   const uid = String(url.searchParams.get("uid") || "").trim();
-  const u = await env.DB.prepare("SELECT uid, name, role, profile_photo_url, e2e_public_key, active_plan FROM users WHERE uid = ?").bind(uid).first();
+  const u = await safeFirst(
+    env,
+    `SELECT uid, name, role, profile_photo_url, organization_name, organization_photo_url, e2e_public_key, active_plan,
+      privacy_block_messages, privacy_show_photo, privacy_show_last_seen, last_seen_ms
+     FROM users WHERE uid = ?`,
+    [uid]
+  );
   if (!u) return json({ success: false, message: "UID not found" }, 404);
   const isActorStaff = ["MODERATOR", "ADMIN", "SUPER_ADMIN"].includes(actor.role);
   const isActorPremium = actor.active_plan === "PREMIUM" && !safeBool(actor.plan_expired);
@@ -2673,11 +2774,42 @@ async function handleLookupPeer(actor, url, env) {
   if (!isActorStaff && !isActorPremium && actor.role === "USER" && targetRole === "USER") {
     return json({ success: false, message: "Upgrade to Premium Plan to search and message other users directly by UID." }, 403);
   }
+  const blocked = await safeFirst(
+    env,
+    "SELECT blocker_uid FROM blocked_users WHERE (blocker_uid = ? AND blocked_uid = ?) OR (blocker_uid = ? AND blocked_uid = ?)",
+    [actor.uid, u.uid, u.uid, actor.uid]
+  );
+  const isBlockedByTarget = blocked && blocked.blocker_uid === u.uid;
+  const isBlockedByMe = blocked && blocked.blocker_uid === actor.uid;
+  const mutedRow = await safeFirst(env, "SELECT uid FROM muted_chats WHERE uid = ? AND peer_uid = ?", [actor.uid, u.uid]);
+  const privacyBlocked = safeBool(u.privacy_block_messages) && !isActorStaff;
+  const canMessage = !blocked && !privacyBlocked;
+  const privacyMessage = isBlockedByTarget
+    ? "You cannot message this user."
+    : isBlockedByMe
+      ? "You have blocked this user. Unblock to message."
+      : privacyBlocked
+        ? "Due to this user's privacy settings, you cannot message them."
+        : "";
+  const showPhoto = safeBool(u.privacy_show_photo ?? 1);
+  const rawPhoto = u.organization_photo_url || u.profile_photo_url || null;
+  const now = Date.now();
+  const isOnline = safeBool(u.privacy_show_last_seen ?? 1) && (now - safeInt(u.last_seen_ms, 0)) < 180_000;
   return json({
     success: true,
     data: {
-      uid: u.uid, name: u.name, photoUrl: u.profile_photo_url,
-      publicKeyBase64: u.e2e_public_key || "", activePlan: u.active_plan, role: u.role || "USER"
+      uid: u.uid,
+      name: u.organization_name || u.name,
+      photoUrl: showPhoto ? rawPhoto : null,
+      publicKeyBase64: u.e2e_public_key || "",
+      activePlan: u.active_plan,
+      role: u.role || "USER",
+      canMessage,
+      privacyBlocked: privacyBlocked || Boolean(blocked),
+      privacyMessage,
+      isBlocked: Boolean(isBlockedByMe),
+      isMuted: Boolean(mutedRow),
+      isOnline
     }
   });
 }
@@ -4465,6 +4597,10 @@ async function requireAuth(request, env) {
   if (!sess) return { error: json({ success: false, message: "Session revoked" }, 401) };
   const user = await env.DB.prepare("SELECT * FROM users WHERE uid = ?").bind(payload.sub).first();
   if (!user) return { error: json({ success: false, message: "Account not found" }, 401) };
+  const nowMs = Date.now();
+  if (nowMs - safeInt(user.last_seen_ms, 0) > 60_000) {
+    try { await env.DB.prepare("UPDATE users SET last_seen_ms = ? WHERE uid = ?").bind(nowMs, user.uid).run(); } catch (_) {}
+  }
   return { user, tokenId: payload.jti };
 }
 
@@ -4926,39 +5062,53 @@ async function handleUserReviewJobSubmission(actor, request, env) {
 }
 
 async function handleGetPublisherChats(actor, env) {
-  const isPub = actor.role === "PUBLISHER";
-  const rows = isPub
-    ? await safeSelect(
-        env,
-        `SELECT c.*, u.name AS peer_name, '' AS peer_org, u.profile_photo_url AS peer_photo_url, NULL AS peer_org_photo
-         FROM publisher_chats c
-         LEFT JOIN users u ON c.buyer_uid = u.uid
-         WHERE c.publisher_uid = ?
-         ORDER BY c.created_at_iso DESC LIMIT 200`,
-        [actor.uid]
-      )
-    : await safeSelect(
-        env,
-        `SELECT c.*, u.name AS peer_name, u.organization_name AS peer_org, u.profile_photo_url AS peer_photo_url, u.organization_photo_url AS peer_org_photo
-         FROM publisher_chats c
-         LEFT JOIN users u ON c.publisher_uid = u.uid
-         WHERE c.buyer_uid = ?
-         ORDER BY c.created_at_iso DESC LIMIT 200`,
-        [actor.uid]
-      );
+  const rows = await safeSelect(
+    env,
+    `SELECT c.*,
+       CASE WHEN c.buyer_uid = ? THEN c.publisher_uid ELSE c.buyer_uid END AS peer_uid,
+       u.name AS peer_name, u.organization_name AS peer_org,
+       u.profile_photo_url AS peer_photo_url, u.organization_photo_url AS peer_org_photo,
+       u.privacy_show_photo AS peer_show_photo, u.privacy_show_last_seen AS peer_show_last_seen,
+       u.last_seen_ms AS peer_last_seen_ms, u.role AS peer_role
+     FROM publisher_chats c
+     LEFT JOIN users u ON (CASE WHEN c.buyer_uid = ? THEN c.publisher_uid ELSE c.buyer_uid END) = u.uid
+     WHERE c.buyer_uid = ? OR c.publisher_uid = ?
+     ORDER BY c.created_at_iso DESC LIMIT 250`,
+    [actor.uid, actor.uid, actor.uid, actor.uid]
+  );
+  const blockedRows = await safeSelect(
+    env,
+    "SELECT blocker_uid, blocked_uid FROM blocked_users WHERE blocker_uid = ? OR blocked_uid = ?",
+    [actor.uid, actor.uid]
+  );
+  const blockedSet = new Set();
+  for (const b of blockedRows) {
+    blockedSet.add(b.blocker_uid === actor.uid ? b.blocked_uid : b.blocker_uid);
+  }
+  const mutedRows = await safeSelect(env, "SELECT peer_uid FROM muted_chats WHERE uid = ?", [actor.uid]);
+  const mutedSet = new Set(mutedRows.map(m => m.peer_uid));
+
+  const now = Date.now();
   const byPeer = new Map();
   for (const r of rows) {
-    const peerUid = isPub ? r.buyer_uid : r.publisher_uid;
+    const peerUid = String(r.peer_uid || "").trim();
+    if (!peerUid || peerUid === actor.uid || blockedSet.has(peerUid)) continue;
     if (!byPeer.has(peerUid)) {
-      const displayName = isPub
-        ? (r.peer_name || r.sender_name || peerUid)
-        : (r.peer_org || r.peer_name || peerUid);
+      const displayName = (r.peer_role === "PUBLISHER" && r.peer_org)
+        ? r.peer_org
+        : (r.peer_name || (r.sender_uid === peerUid ? r.sender_name : "") || peerUid);
+      const showPhoto = r.peer_show_photo == null ? true : safeBool(r.peer_show_photo);
+      const rawPhoto = (r.peer_role === "PUBLISHER" ? (r.peer_org_photo || r.peer_photo_url) : r.peer_photo_url) || null;
+      const isOnline = safeBool(r.peer_show_last_seen ?? 1) && (now - safeInt(r.peer_last_seen_ms, 0)) < 180_000;
       byPeer.set(peerUid, {
         buyerUid: peerUid,
         buyerName: displayName,
-        buyerPhotoUrl: (isPub ? r.peer_photo_url : (r.peer_org_photo || r.peer_photo_url)) || null,
+        buyerPhotoUrl: showPhoto ? rawPhoto : null,
         lastMessage: r.message_type === "VOICE" ? "Voice Note" : String(r.content || ""),
-        lastAtIso: r.created_at_iso || ""
+        lastAtIso: r.created_at_iso || "",
+        isMuted: mutedSet.has(peerUid),
+        isOnline,
+        peerRole: r.peer_role || "USER"
       });
     }
   }
@@ -4999,6 +5149,7 @@ function mapUser(u, adminVisiblePin = null) {
     createdAtIso: String(u.created_at_iso ?? ""),
     monthlyWithdrawalsUsed: safeInt(u.monthly_withdrawals_used, 0),
     dailyActivityPercent: safeInt(u.daily_activity_percent, 0),
+    dailyActivitySeconds: safeInt(u.daily_activity_seconds, 0),
     mfaEnabled: safeBool(u.mfa_enabled),
     grantedPermissions: perms,
     planPurchasedAtMs: safeInt(u.plan_purchased_at_ms, 0),
@@ -5015,7 +5166,12 @@ function mapUser(u, adminVisiblePin = null) {
     firstLoginLocationDone: safeBool(u.first_login_location_done),
     lastStreakClaimDay: u.last_streak_claim_day ? String(u.last_streak_claim_day) : null,
     streakCount: safeInt(u.streak_count, 0),
-    biometricLoginCount: safeInt(u.biometric_login_count, 0)
+    biometricLoginCount: safeInt(u.biometric_login_count, 0),
+    privacyBlockMessages: safeBool(u.privacy_block_messages),
+    privacyShowReadReceipts: u.privacy_show_read_receipts == null ? true : safeBool(u.privacy_show_read_receipts),
+    privacyShowTyping: u.privacy_show_typing == null ? true : safeBool(u.privacy_show_typing),
+    privacyShowLastSeen: u.privacy_show_last_seen == null ? true : safeBool(u.privacy_show_last_seen),
+    privacyShowPhoto: u.privacy_show_photo == null ? true : safeBool(u.privacy_show_photo)
   };
 }
 
@@ -6564,5 +6720,617 @@ async function handleAdminAutoPayRotateSecret(actor, env) {
     data: { secretKey: rawSecret, updatedAtIso }
   });
 }
+
+// ---------------- Daily Activity Ping (2-Hour Goal) ----------------
+
+function currentBdDateKey() {
+  return new Date(Date.now() + 6 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+async function handleActivityPing(actor, request, env) {
+  const b = await readJson(request);
+  const delta = Math.max(0, Math.min(300, safeInt(b.deltaSeconds, 0)));
+  const today = currentBdDateKey();
+  const sameDay = String(actor.daily_activity_date || "") === today;
+  const prevSec = sameDay ? safeInt(actor.daily_activity_seconds, 0) : 0;
+  const nextSec = Math.min(86400, prevSec + delta);
+  const pct = Math.min(100, Math.round((nextSec / 7200) * 100));
+  await env.DB.prepare(
+    "UPDATE users SET daily_activity_seconds = ?, daily_activity_date = ?, daily_activity_percent = ?, last_seen_ms = ? WHERE uid = ?"
+  ).bind(nextSec, today, pct, Date.now(), actor.uid).run();
+  return json({
+    success: true,
+    data: {
+      dateKey: today,
+      dailyActivitySeconds: nextSec,
+      dailyActivityPercent: pct
+    }
+  });
+}
+
+// ---------------- Discover Privacy, Block & Mute ----------------
+
+async function handleGetDiscoverPrivacy(actor, env) {
+  return json({
+    success: true,
+    data: {
+      blockIncomingMessages: safeBool(actor.privacy_block_messages),
+      showReadReceipts: actor.privacy_show_read_receipts == null ? true : safeBool(actor.privacy_show_read_receipts),
+      showTypingIndicator: actor.privacy_show_typing == null ? true : safeBool(actor.privacy_show_typing),
+      showLastSeen: actor.privacy_show_last_seen == null ? true : safeBool(actor.privacy_show_last_seen),
+      showProfilePhoto: actor.privacy_show_photo == null ? true : safeBool(actor.privacy_show_photo)
+    }
+  });
+}
+
+async function handleUpdateDiscoverPrivacy(actor, request, env) {
+  const b = await readJson(request);
+  const blockMsgs = b.blockIncomingMessages ? 1 : 0;
+  const readReceipts = b.showReadReceipts === false ? 0 : 1;
+  const typing = b.showTypingIndicator === false ? 0 : 1;
+  const lastSeen = b.showLastSeen === false ? 0 : 1;
+  const photo = b.showProfilePhoto === false ? 0 : 1;
+  await env.DB.prepare(`
+    UPDATE users
+    SET privacy_block_messages = ?, privacy_show_read_receipts = ?, privacy_show_typing = ?, privacy_show_last_seen = ?, privacy_show_photo = ?
+    WHERE uid = ?
+  `).bind(blockMsgs, readReceipts, typing, lastSeen, photo, actor.uid).run();
+  const updated = await safeFirst(env, "SELECT * FROM users WHERE uid = ?", [actor.uid]);
+  return json({ success: true, message: "Privacy settings updated.", data: mapUser(updated || actor) });
+}
+
+async function handleGetBlockedUsers(actor, env) {
+  const rows = await safeSelect(
+    env,
+    `SELECT b.blocked_uid, COALESCE(NULLIF(u.name, ''), b.blocked_name, b.blocked_uid) AS name, u.profile_photo_url AS photo_url, b.created_at_iso
+     FROM blocked_users b
+     LEFT JOIN users u ON b.blocked_uid = u.uid
+     WHERE b.blocker_uid = ?
+     ORDER BY b.created_at_iso DESC`,
+    [actor.uid]
+  );
+  return json({
+    success: true,
+    data: rows.map(r => ({
+      uid: r.blocked_uid,
+      name: r.name || r.blocked_uid,
+      photoUrl: r.photo_url || null,
+      createdAtIso: r.created_at_iso || ""
+    }))
+  });
+}
+
+async function handleBlockUser(actor, request, env) {
+  const b = await readJson(request);
+  const targetUid = String(b.targetUid || "").trim();
+  if (!targetUid || targetUid === actor.uid) return json({ success: false, message: "Valid target UID required" }, 400);
+  const target = await safeFirst(env, "SELECT uid, name FROM users WHERE uid = ?", [targetUid]);
+  const blockedName = target?.name || String(b.targetName || targetUid);
+  await env.DB.prepare(
+    "INSERT OR REPLACE INTO blocked_users (blocker_uid, blocked_uid, blocked_name, created_at_iso) VALUES (?, ?, ?, ?)"
+  ).bind(actor.uid, targetUid, blockedName, nowIso()).run();
+  return json({ success: true, message: `Blocked ${blockedName}` });
+}
+
+async function handleUnblockUser(actor, request, env) {
+  const b = await readJson(request);
+  const targetUid = String(b.targetUid || "").trim();
+  if (!targetUid) return json({ success: false, message: "Target UID required" }, 400);
+  await env.DB.prepare("DELETE FROM blocked_users WHERE blocker_uid = ? AND blocked_uid = ?").bind(actor.uid, targetUid).run();
+  return json({ success: true, message: "User unblocked" });
+}
+
+async function handleToggleMuteChat(actor, request, env) {
+  const b = await readJson(request);
+  const peerUid = String(b.peerUid || "").trim();
+  if (!peerUid) return json({ success: false, message: "Peer UID required" }, 400);
+  const existing = await safeFirst(env, "SELECT uid FROM muted_chats WHERE uid = ? AND peer_uid = ?", [actor.uid, peerUid]);
+  let isMuted = false;
+  if (existing) {
+    await env.DB.prepare("DELETE FROM muted_chats WHERE uid = ? AND peer_uid = ?").bind(actor.uid, peerUid).run();
+    isMuted = false;
+  } else {
+    await env.DB.prepare("INSERT OR IGNORE INTO muted_chats (uid, peer_uid) VALUES (?, ?)").bind(actor.uid, peerUid).run();
+    isMuted = true;
+  }
+  return json({ success: true, data: { peerUid, isMuted } });
+}
+
+// ---------------- P2P FSD Deposit Marketplace & Escrow Orders ----------------
+
+const FSD_TO_BDT = 130.0;
+const P2P_ALLOWED_BANKS = ["Bkash", "Nagad", "Upay", "Cellfin", "Rocket", "Bangla QR", "BINANCE", "REDOTPAY", "BANK"];
+
+function mapP2pAd(row, nowMs = Date.now()) {
+  const completed = safeInt(row.completed_count, 0);
+  const cancelled = safeInt(row.cancelled_count, 0);
+  const total = completed + cancelled;
+  const reliability = total === 0 ? 100.0 : Math.round((completed / total) * 1000) / 10;
+  const lastSeenMs = safeInt(row.seller_last_seen_ms, 0);
+  const isOnline = (nowMs - lastSeenMs) < 180_000;
+  const kycVerified = String(row.seller_kyc_status || "").toUpperCase() === "VERIFIED";
+  const emailVerified = Boolean(String(row.seller_email || "").trim());
+  const identityVerified = kycVerified || Boolean(String(row.seller_nid || "").trim()) || safeBool(row.seller_blue_badge);
+  const sellerBalanceBdt = safeNum(row.seller_balance_bdt, 0);
+  const availableFsd = Math.floor((sellerBalanceBdt / FSD_TO_BDT) * 100) / 100;
+  return {
+    id: row.id,
+    sellerUid: row.seller_uid,
+    orgName: row.seller_org_name || row.org_name || row.seller_name || row.seller_uid,
+    orgLogoUrl: row.seller_org_photo || row.org_logo_url || row.seller_photo || null,
+    rateBdtPerFsd: safeNum(row.rate_bdt, 130.0),
+    releaseMinutes: safeInt(row.release_minutes, 15),
+    instructions: String(row.instructions || ""),
+    banks: safeParseJson(row.banks_json, []),
+    activeDays: safeInt(row.active_days, 7),
+    placementFeeBdt: safeNum(row.placement_fee_bdt, 10.7),
+    active: safeBool(row.active),
+    completedCount: completed,
+    cancelledCount: cancelled,
+    reliabilityPercent: reliability,
+    isOnline,
+    kycVerified,
+    emailVerified,
+    identityVerified,
+    availableFsd,
+    expiresAtMs: safeInt(row.expires_at_ms, 0),
+    createdAtIso: row.created_at_iso || ""
+  };
+}
+
+function mapP2pOrder(o) {
+  return {
+    id: o.id,
+    orderRef: o.order_ref,
+    adId: o.ad_id,
+    buyerUid: o.buyer_uid,
+    buyerName: o.buyer_name || o.buyer_uid,
+    sellerUid: o.seller_uid,
+    sellerName: o.seller_name || o.seller_uid,
+    amountFsd: safeNum(o.amount_fsd, 0),
+    creditBdt: safeNum(o.credit_bdt, 0),
+    rateBdtPerFsd: safeNum(o.rate_bdt, 130),
+    payableBdt: safeNum(o.payable_bdt, 0),
+    selectedBank: o.selected_bank || "",
+    status: o.status || "PENDING",
+    paymentMarkedAtMs: safeInt(o.payment_marked_at_ms, 0),
+    notReceivedCount: safeInt(o.not_received_count, 0),
+    releaseAtIso: o.release_at_iso || null,
+    createdAtIso: o.created_at_iso || "",
+    createdAtMs: safeInt(o.created_at_ms, 0),
+    buyerPhotoUrl: o.buyer_photo_url || null,
+    sellerPhotoUrl: o.seller_photo_url || null
+  };
+}
+
+async function handleGetP2pAds(actor, env) {
+  const nowMs = Date.now();
+  const rows = await safeSelect(
+    env,
+    `SELECT a.*,
+       u.organization_name AS seller_org_name,
+       u.organization_photo_url AS seller_org_photo,
+       u.profile_photo_url AS seller_photo,
+       u.name AS seller_name,
+       u.last_seen_ms AS seller_last_seen_ms,
+       u.kyc_status AS seller_kyc_status,
+       u.email AS seller_email,
+       u.nid_or_birth_reg AS seller_nid,
+       u.has_blue_verify_badge AS seller_blue_badge,
+       u.balance_bdt AS seller_balance_bdt
+     FROM p2p_ads a
+     LEFT JOIN users u ON a.seller_uid = u.uid
+     WHERE a.active = 1 AND a.expires_at_ms > ? AND COALESCE(u.account_status, 'ACTIVE') = 'ACTIVE'
+     ORDER BY a.created_at_ms DESC LIMIT 100`,
+    [nowMs]
+  );
+  return json({ success: true, data: rows.map(r => mapP2pAd(r, nowMs)) });
+}
+
+async function handleCreateP2pAd(actor, request, env) {
+  const roleUpper = normalizeEnum(actor.role, ["USER", "PUBLISHER", "MODERATOR", "ADMIN", "SUPER_ADMIN"], "USER");
+  if (!["PUBLISHER", "ADMIN", "SUPER_ADMIN"].includes(roleUpper)) {
+    return json({ success: false, message: "Only verified Publishers can create P2P advertisements." }, 403);
+  }
+  const b = await readJson(request);
+  const rateBdt = roundMoney(b.rateBdtPerFsd ?? b.rateBdt);
+  const releaseMinutes = Math.max(1, Math.min(1440, safeInt(b.releaseMinutes, 15)));
+  const activeDays = Math.max(1, Math.min(365, safeInt(b.activeDays, 7)));
+  const instructions = String(b.instructions || "").trim();
+  const rawBanks = Array.isArray(b.banks) ? b.banks : [];
+  const banks = rawBanks
+    .map(x => String(x || "").trim())
+    .filter(x => P2P_ALLOWED_BANKS.some(allowed => allowed.toLowerCase() === x.toLowerCase()))
+    .map(x => P2P_ALLOWED_BANKS.find(allowed => allowed.toLowerCase() === x.toLowerCase()));
+
+  if (rateBdt <= 0) return json({ success: false, message: "Enter a valid BDT rate per 1 FSD." }, 400);
+  if (!instructions) return json({ success: false, message: "Provide payment instructions for buyers." }, 400);
+  if (banks.length === 0) return json({ success: false, message: "Select at least one payment bank." }, 400);
+
+  const placementFee = roundMoney(10.0 + (0.10 * activeDays));
+  const freshSeller = await safeFirst(env, "SELECT * FROM users WHERE uid = ?", [actor.uid]);
+  if (!freshSeller || safeNum(freshSeller.balance_bdt, 0) < placementFee) {
+    return json({ success: false, message: `Insufficient balance. Placement fee is ${placementFee.toFixed(2)} BDT.` }, 400);
+  }
+
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt - ? WHERE uid = ?").bind(placementFee, actor.uid).run();
+  const adId = `p2pad_${crypto.randomUUID().slice(0, 10)}`;
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + activeDays * 24 * 3600 * 1000;
+  const orgName = freshSeller.organization_name || freshSeller.name || freshSeller.uid;
+  const orgLogoUrl = freshSeller.organization_photo_url || freshSeller.profile_photo_url || null;
+
+  await env.DB.prepare(`
+    INSERT INTO p2p_ads (id, seller_uid, org_name, org_logo_url, rate_bdt, release_minutes, instructions, banks_json, active_days, placement_fee_bdt, active, completed_count, cancelled_count, created_at_ms, expires_at_ms, created_at_iso)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0, ?, ?, ?)
+  `).bind(adId, actor.uid, orgName, orgLogoUrl, rateBdt, releaseMinutes, instructions, JSON.stringify([...new Set(banks)]), activeDays, placementFee, nowMs, expiresAtMs, nowIso()).run();
+
+  await insertTx(env, actor.uid, "P2P_AD_FEE", `P2P Ad Placement (${activeDays} days @ ৳${rateBdt}/FSD)`, placementFee, false, 0, "COMPLETED", adId);
+  await addCompanyProfit(env, "adRevenueBdt", placementFee);
+
+  const createdRow = await safeFirst(
+    env,
+    `SELECT a.*, u.organization_name AS seller_org_name, u.organization_photo_url AS seller_org_photo,
+       u.profile_photo_url AS seller_photo, u.name AS seller_name, u.last_seen_ms AS seller_last_seen_ms,
+       u.kyc_status AS seller_kyc_status, u.email AS seller_email, u.nid_or_birth_reg AS seller_nid,
+       u.has_blue_verify_badge AS seller_blue_badge, u.balance_bdt AS seller_balance_bdt
+     FROM p2p_ads a LEFT JOIN users u ON a.seller_uid = u.uid WHERE a.id = ?`,
+    [adId]
+  );
+  return json({ success: true, message: "P2P Advertisement published!", data: mapP2pAd(createdRow, nowMs) });
+}
+
+async function handleGetP2pSellerSummary(actor, env) {
+  const nowMs = Date.now();
+  const adRows = await safeSelect(
+    env,
+    `SELECT a.*, u.organization_name AS seller_org_name, u.organization_photo_url AS seller_org_photo,
+       u.profile_photo_url AS seller_photo, u.name AS seller_name, u.last_seen_ms AS seller_last_seen_ms,
+       u.kyc_status AS seller_kyc_status, u.email AS seller_email, u.nid_or_birth_reg AS seller_nid,
+       u.has_blue_verify_badge AS seller_blue_badge, u.balance_bdt AS seller_balance_bdt
+     FROM p2p_ads a LEFT JOIN users u ON a.seller_uid = u.uid
+     WHERE a.seller_uid = ? ORDER BY a.created_at_ms DESC LIMIT 50`,
+    [actor.uid]
+  );
+  const orderRows = await safeSelect(
+    env,
+    `SELECT o.*, ub.profile_photo_url AS buyer_photo_url, COALESCE(us.organization_photo_url, us.profile_photo_url) AS seller_photo_url
+     FROM p2p_orders o
+     LEFT JOIN users ub ON o.buyer_uid = ub.uid
+     LEFT JOIN users us ON o.seller_uid = us.uid
+     WHERE o.seller_uid = ?
+     ORDER BY o.created_at_ms DESC LIMIT 120`,
+    [actor.uid]
+  );
+  const mappedOrders = orderRows.map(mapP2pOrder);
+  return json({
+    success: true,
+    data: {
+      myAds: adRows.map(r => mapP2pAd(r, nowMs)),
+      activeOrders: mappedOrders.filter(o => o.status === "PENDING" || o.status === "PAID_MARKED"),
+      historyOrders: mappedOrders
+    }
+  });
+}
+
+async function handleToggleP2pAd(actor, adId, env) {
+  const ad = await safeFirst(env, "SELECT * FROM p2p_ads WHERE id = ?", [adId]);
+  if (!ad) return json({ success: false, message: "Advertisement not found" }, 404);
+  if (ad.seller_uid !== actor.uid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
+  const nextActive = safeBool(ad.active) ? 0 : 1;
+  await env.DB.prepare("UPDATE p2p_ads SET active = ? WHERE id = ?").bind(nextActive, adId).run();
+  return json({ success: true, message: nextActive ? "Ad activated" : "Ad paused" });
+}
+
+async function handlePlaceP2pOrder(actor, request, env) {
+  const b = await readJson(request);
+  const adId = String(b.adId || "").trim();
+  const amountFsd = Math.round(safeNum(b.amountFsd, 0) * 100) / 100;
+  const selectedBank = String(b.selectedBank || "").trim();
+  if (!adId || amountFsd <= 0) return json({ success: false, message: "Enter a valid FSD amount." }, 400);
+
+  const nowMs = Date.now();
+  const ad = await safeFirst(env, "SELECT * FROM p2p_ads WHERE id = ?", [adId]);
+  if (!ad || !safeBool(ad.active) || safeInt(ad.expires_at_ms, 0) <= nowMs) {
+    return json({ success: false, message: "This P2P advertisement is no longer active." }, 404);
+  }
+  if (ad.seller_uid === actor.uid) {
+    return json({ success: false, message: "You cannot place an order on your own advertisement." }, 400);
+  }
+  const banks = safeParseJson(ad.banks_json, []);
+  const chosenBank = selectedBank || banks[0] || "Bkash";
+
+  const creditBdt = roundMoney(amountFsd * FSD_TO_BDT);
+  const payableBdt = roundMoney(amountFsd * safeNum(ad.rate_bdt, FSD_TO_BDT));
+
+  const lockRes = await env.DB.prepare(
+    "UPDATE users SET balance_bdt = balance_bdt - ?, locked_escrow_bdt = locked_escrow_bdt + ? WHERE uid = ? AND balance_bdt >= ?"
+  ).bind(creditBdt, creditBdt, ad.seller_uid, creditBdt).run();
+  if (!lockRes?.meta?.changes) {
+    return json({ success: false, message: "Seller does not have enough FSD liquidity available right now." }, 400);
+  }
+
+  const orderId = `p2po_${crypto.randomUUID().slice(0, 10)}`;
+  const orderRef = `P2P-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+  const iso = nowIso();
+
+  await env.DB.prepare(`
+    INSERT INTO p2p_orders (id, order_ref, ad_id, buyer_uid, buyer_name, seller_uid, seller_name, amount_fsd, credit_bdt, rate_bdt, payable_bdt, selected_bank, status, payment_marked_at_ms, not_received_count, created_at_iso, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, 0, ?, ?)
+  `).bind(orderId, orderRef, ad.id, actor.uid, actor.name || actor.uid, ad.seller_uid, ad.org_name || ad.seller_uid, amountFsd, creditBdt, safeNum(ad.rate_bdt, FSD_TO_BDT), payableBdt, chosenBank, iso, nowMs).run();
+
+  await insertTx(env, actor.uid, "P2P_DEPOSIT", `P2P Buy ${amountFsd} FSD (${orderRef})`, creditBdt, true, 0, "PENDING", orderId);
+
+  const sysMsgId = `p2pm_${crypto.randomUUID().slice(0, 10)}`;
+  const sysText = `Order ${orderRef} created for ${amountFsd} FSD (Pay ৳${payableBdt.toFixed(2)} via ${chosenBank}). Seller instructions: ${ad.instructions}`;
+  await env.DB.prepare(`
+    INSERT INTO p2p_order_messages (id, order_id, sender_uid, sender_name, message_type, content, voice_duration_sec, created_at_iso, created_at_ms)
+    VALUES (?, ?, 'SYSTEM', 'Fleearn Escrow', 'SYSTEM', ?, 0, ?, ?)
+  `).bind(sysMsgId, orderId, sysText, iso, nowMs).run();
+
+  await createNotification(
+    env,
+    ad.seller_uid,
+    `New P2P Order #${orderRef}`,
+    `${actor.name || actor.uid} placed a P2P order for ${amountFsd} FSD (৳${payableBdt.toFixed(2)} via ${chosenBank}).`,
+    "P2P_ORDER",
+    orderId
+  );
+
+  const created = await safeFirst(
+    env,
+    `SELECT o.*, ub.profile_photo_url AS buyer_photo_url, COALESCE(us.organization_photo_url, us.profile_photo_url) AS seller_photo_url
+     FROM p2p_orders o LEFT JOIN users ub ON o.buyer_uid = ub.uid LEFT JOIN users us ON o.seller_uid = us.uid WHERE o.id = ?`,
+    [orderId]
+  );
+  return json({ success: true, message: "P2P order created. Complete payment in chat.", data: mapP2pOrder(created) });
+}
+
+async function handleGetMyP2pOrders(actor, env) {
+  const rows = await safeSelect(
+    env,
+    `SELECT o.*, ub.profile_photo_url AS buyer_photo_url, COALESCE(us.organization_photo_url, us.profile_photo_url) AS seller_photo_url
+     FROM p2p_orders o
+     LEFT JOIN users ub ON o.buyer_uid = ub.uid
+     LEFT JOIN users us ON o.seller_uid = us.uid
+     WHERE o.buyer_uid = ? OR o.seller_uid = ?
+     ORDER BY o.created_at_ms DESC LIMIT 100`,
+    [actor.uid, actor.uid]
+  );
+  return json({ success: true, data: rows.map(mapP2pOrder) });
+}
+
+async function handleGetP2pOrder(actor, orderId, env) {
+  const order = await safeFirst(
+    env,
+    `SELECT o.*, ub.profile_photo_url AS buyer_photo_url, COALESCE(us.organization_photo_url, us.profile_photo_url) AS seller_photo_url
+     FROM p2p_orders o LEFT JOIN users ub ON o.buyer_uid = ub.uid LEFT JOIN users us ON o.seller_uid = us.uid WHERE o.id = ?`,
+    [orderId]
+  );
+  if (!order) return json({ success: false, message: "Order not found" }, 404);
+  if (order.buyer_uid !== actor.uid && order.seller_uid !== actor.uid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) {
+    return forbidden();
+  }
+  return json({ success: true, data: mapP2pOrder(order) });
+}
+
+async function handleGetP2pOrderMessages(actor, orderId, env) {
+  const order = await safeFirst(env, "SELECT * FROM p2p_orders WHERE id = ?", [orderId]);
+  if (!order) return json({ success: false, message: "Order not found" }, 404);
+  if (order.buyer_uid !== actor.uid && order.seller_uid !== actor.uid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) {
+    return forbidden();
+  }
+  const rows = await safeSelect(
+    env,
+    `SELECT m.*, COALESCE(u.organization_photo_url, u.profile_photo_url) AS sender_photo_url
+     FROM p2p_order_messages m
+     LEFT JOIN users u ON m.sender_uid = u.uid
+     WHERE m.order_id = ?
+     ORDER BY m.created_at_ms ASC LIMIT 200`,
+    [orderId]
+  );
+  return json({
+    success: true,
+    data: rows.map(m => ({
+      id: m.id,
+      orderId: m.order_id,
+      senderUid: m.sender_uid,
+      senderName: m.sender_name || "",
+      senderPhotoUrl: m.sender_photo_url || null,
+      messageType: m.message_type || "TEXT",
+      content: m.content || "",
+      voiceDurationSec: safeInt(m.voice_duration_sec, 0),
+      createdAtIso: m.created_at_iso || ""
+    }))
+  });
+}
+
+async function handleSendP2pOrderMessage(actor, orderId, request, env) {
+  const order = await safeFirst(env, "SELECT * FROM p2p_orders WHERE id = ?", [orderId]);
+  if (!order) return json({ success: false, message: "Order not found" }, 404);
+  if (order.buyer_uid !== actor.uid && order.seller_uid !== actor.uid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) {
+    return forbidden();
+  }
+  const b = await readJson(request);
+  const content = String(b.content || "").trim();
+  if (!content) return json({ success: false, message: "Message cannot be empty" }, 400);
+  const mType = b.messageType === "VOICE" ? "VOICE" : "TEXT";
+  const dur = safeInt(b.voiceDurationSec, 0);
+  const msgId = `p2pm_${crypto.randomUUID().slice(0, 10)}`;
+  const iso = nowIso();
+  const nowMs = Date.now();
+  await env.DB.prepare(`
+    INSERT INTO p2p_order_messages (id, order_id, sender_uid, sender_name, message_type, content, voice_duration_sec, created_at_iso, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(msgId, orderId, actor.uid, actor.name || actor.uid, mType, content, dur, iso, nowMs).run();
+  return json({
+    success: true,
+    data: {
+      id: msgId,
+      orderId,
+      senderUid: actor.uid,
+      senderName: actor.name || actor.uid,
+      senderPhotoUrl: actor.organization_photo_url || actor.profile_photo_url || null,
+      messageType: mType,
+      content,
+      voiceDurationSec: dur,
+      createdAtIso: iso
+    }
+  });
+}
+
+async function handleMarkP2pOrderPaid(actor, orderId, env) {
+  const order = await safeFirst(env, "SELECT * FROM p2p_orders WHERE id = ?", [orderId]);
+  if (!order) return json({ success: false, message: "Order not found" }, 404);
+  if (order.buyer_uid !== actor.uid) return forbidden();
+  if (order.status === "RELEASED" || order.status === "CANCELLED") {
+    return json({ success: false, message: "This order is already finalized." }, 400);
+  }
+  const nowMs = Date.now();
+  const lastMarked = safeInt(order.payment_marked_at_ms, 0);
+  const elapsed = nowMs - lastMarked;
+  if (lastMarked > 0 && elapsed < 180_000) {
+    const remainSec = Math.ceil((180_000 - elapsed) / 1000);
+    return json({ success: false, message: `Please wait ${remainSec}s before clicking "I have made this payment" again.` }, 429);
+  }
+
+  await env.DB.prepare("UPDATE p2p_orders SET status = 'PAID_MARKED', payment_marked_at_ms = ? WHERE id = ?")
+    .bind(nowMs, orderId).run();
+
+  const msgId = `p2pm_${crypto.randomUUID().slice(0, 10)}`;
+  const iso = nowIso();
+  await env.DB.prepare(`
+    INSERT INTO p2p_order_messages (id, order_id, sender_uid, sender_name, message_type, content, voice_duration_sec, created_at_iso, created_at_ms)
+    VALUES (?, ?, 'SYSTEM', 'Fleearn Escrow', 'SYSTEM', ?, 0, ?, ?)
+  `).bind(msgId, orderId, `Buyer clicked "I have made this payment" (৳${safeNum(order.payable_bdt, 0).toFixed(2)} via ${order.selected_bank}). Seller, please verify and release FSD.`, iso, nowMs).run();
+
+  await createNotification(
+    env,
+    order.seller_uid,
+    `Payment Sent: #${order.order_ref}`,
+    `${order.buyer_name || order.buyer_uid} confirmed payment of ৳${safeNum(order.payable_bdt, 0).toFixed(2)}. Check & release ${order.amount_fsd} FSD.`,
+    "P2P_PAYMENT_MARKED",
+    orderId
+  );
+
+  const updated = await safeFirst(
+    env,
+    `SELECT o.*, ub.profile_photo_url AS buyer_photo_url, COALESCE(us.organization_photo_url, us.profile_photo_url) AS seller_photo_url
+     FROM p2p_orders o LEFT JOIN users ub ON o.buyer_uid = ub.uid LEFT JOIN users us ON o.seller_uid = us.uid WHERE o.id = ?`,
+    [orderId]
+  );
+  return json({ success: true, message: "Seller notified of your payment.", data: mapP2pOrder(updated) });
+}
+
+async function handleP2pOrderNotReceived(actor, orderId, env) {
+  const order = await safeFirst(env, "SELECT * FROM p2p_orders WHERE id = ?", [orderId]);
+  if (!order) return json({ success: false, message: "Order not found" }, 404);
+  if (order.seller_uid !== actor.uid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
+  if (order.status === "RELEASED" || order.status === "CANCELLED") {
+    return json({ success: false, message: "Order is already finalized." }, 400);
+  }
+  await env.DB.prepare("UPDATE p2p_orders SET status = 'PENDING', not_received_count = not_received_count + 1 WHERE id = ?")
+    .bind(orderId).run();
+
+  const msgId = `p2pm_${crypto.randomUUID().slice(0, 10)}`;
+  const iso = nowIso();
+  const nowMs = Date.now();
+  await env.DB.prepare(`
+    INSERT INTO p2p_order_messages (id, order_id, sender_uid, sender_name, message_type, content, voice_duration_sec, created_at_iso, created_at_ms)
+    VALUES (?, ?, 'SYSTEM', 'Fleearn Escrow', 'SYSTEM', ?, 0, ?, ?)
+  `).bind(msgId, orderId, "Seller reported: Payment Not Received yet. Please share your TrxID/screenshot in chat and re-confirm once transferred.", iso, nowMs).run();
+
+  await createNotification(
+    env,
+    order.buyer_uid,
+    `Payment Not Received: #${order.order_ref}`,
+    `Seller has not received ৳${safeNum(order.payable_bdt, 0).toFixed(2)} yet. Please check chat with the seller.`,
+    "P2P_NOT_RECEIVED",
+    orderId
+  );
+
+  const updated = await safeFirst(
+    env,
+    `SELECT o.*, ub.profile_photo_url AS buyer_photo_url, COALESCE(us.organization_photo_url, us.profile_photo_url) AS seller_photo_url
+     FROM p2p_orders o LEFT JOIN users ub ON o.buyer_uid = ub.uid LEFT JOIN users us ON o.seller_uid = us.uid WHERE o.id = ?`,
+    [orderId]
+  );
+  return json({ success: true, message: "Buyer notified that payment was not received.", data: mapP2pOrder(updated) });
+}
+
+async function handleReleaseP2pOrder(actor, orderId, env) {
+  const order = await safeFirst(env, "SELECT * FROM p2p_orders WHERE id = ?", [orderId]);
+  if (!order) return json({ success: false, message: "Order not found" }, 404);
+  if (order.seller_uid !== actor.uid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) return forbidden();
+
+  const iso = nowIso();
+  const relRes = await env.DB.prepare(
+    "UPDATE p2p_orders SET status = 'RELEASED', release_at_iso = ? WHERE id = ? AND status IN ('PENDING', 'PAID_MARKED')"
+  ).bind(iso, orderId).run();
+  if (!relRes?.meta?.changes) {
+    return json({ success: false, message: "Order already released or cancelled." }, 409);
+  }
+
+  const creditBdt = roundMoney(order.credit_bdt);
+  await env.DB.prepare("UPDATE users SET locked_escrow_bdt = MAX(0, locked_escrow_bdt - ?) WHERE uid = ?")
+    .bind(creditBdt, order.seller_uid).run();
+  await env.DB.prepare("UPDATE users SET balance_bdt = balance_bdt + ? WHERE uid = ?")
+    .bind(creditBdt, order.buyer_uid).run();
+  await env.DB.prepare("UPDATE transactions SET status = 'COMPLETED' WHERE uid = ? AND ref_id = ? AND status = 'PENDING'")
+    .bind(order.buyer_uid, orderId).run();
+  await insertTx(env, order.seller_uid, "P2P_SALE", `P2P Release ${order.amount_fsd} FSD (${order.order_ref})`, creditBdt, false, 0, "COMPLETED", orderId);
+  await env.DB.prepare("UPDATE p2p_ads SET completed_count = completed_count + 1 WHERE id = ?").bind(order.ad_id).run();
+
+  const msgId = `p2pm_${crypto.randomUUID().slice(0, 10)}`;
+  await env.DB.prepare(`
+    INSERT INTO p2p_order_messages (id, order_id, sender_uid, sender_name, message_type, content, voice_duration_sec, created_at_iso, created_at_ms)
+    VALUES (?, ?, 'SYSTEM', 'Fleearn Escrow', 'SYSTEM', ?, 0, ?, ?)
+  `).bind(msgId, orderId, `Seller released ${order.amount_fsd} FSD! Order completed.`, iso, Date.now()).run();
+
+  await createNotification(
+    env,
+    order.buyer_uid,
+    `FSD Released! #${order.order_ref}`,
+    `${order.seller_name || "Seller"} released ${order.amount_fsd} FSD to your wallet!`,
+    "P2P_RELEASED",
+    orderId
+  );
+
+  const updated = await safeFirst(
+    env,
+    `SELECT o.*, ub.profile_photo_url AS buyer_photo_url, COALESCE(us.organization_photo_url, us.profile_photo_url) AS seller_photo_url
+     FROM p2p_orders o LEFT JOIN users ub ON o.buyer_uid = ub.uid LEFT JOIN users us ON o.seller_uid = us.uid WHERE o.id = ?`,
+    [orderId]
+  );
+  return json({ success: true, message: "FSD released to buyer!", data: mapP2pOrder(updated) });
+}
+
+async function handleCancelP2pOrder(actor, orderId, env) {
+  const order = await safeFirst(env, "SELECT * FROM p2p_orders WHERE id = ?", [orderId]);
+  if (!order) return json({ success: false, message: "Order not found" }, 404);
+  if (order.buyer_uid !== actor.uid && order.seller_uid !== actor.uid && !["ADMIN", "SUPER_ADMIN"].includes(actor.role)) {
+    return forbidden();
+  }
+  const res = await env.DB.prepare(
+    "UPDATE p2p_orders SET status = 'CANCELLED' WHERE id = ? AND status IN ('PENDING', 'PAID_MARKED')"
+  ).bind(orderId).run();
+  if (!res?.meta?.changes) return json({ success: false, message: "Order cannot be cancelled." }, 409);
+
+  const creditBdt = roundMoney(order.credit_bdt);
+  await env.DB.prepare("UPDATE users SET locked_escrow_bdt = MAX(0, locked_escrow_bdt - ?), balance_bdt = balance_bdt + ? WHERE uid = ?")
+    .bind(creditBdt, creditBdt, order.seller_uid).run();
+  await env.DB.prepare("UPDATE transactions SET status = 'CANCELLED' WHERE uid = ? AND ref_id = ? AND status = 'PENDING'")
+    .bind(order.buyer_uid, orderId).run();
+  await env.DB.prepare("UPDATE p2p_ads SET cancelled_count = cancelled_count + 1 WHERE id = ?").bind(order.ad_id).run();
+
+  const updated = await safeFirst(
+    env,
+    `SELECT o.*, ub.profile_photo_url AS buyer_photo_url, COALESCE(us.organization_photo_url, us.profile_photo_url) AS seller_photo_url
+     FROM p2p_orders o LEFT JOIN users ub ON o.buyer_uid = ub.uid LEFT JOIN users us ON o.seller_uid = us.uid WHERE o.id = ?`,
+    [orderId]
+  );
+  return json({ success: true, message: "Order cancelled and seller escrow unlocked.", data: mapP2pOrder(updated) });
+}
+
 
 

@@ -55,6 +55,14 @@ CREATE TABLE IF NOT EXISTS users (
   streak_count INTEGER NOT NULL DEFAULT 0,
   streak_forfeited_days INTEGER NOT NULL DEFAULT 0,
   biometric_login_count INTEGER NOT NULL DEFAULT 0,
+  privacy_block_messages INTEGER NOT NULL DEFAULT 0,
+  privacy_show_read_receipts INTEGER NOT NULL DEFAULT 1,
+  privacy_show_typing INTEGER NOT NULL DEFAULT 1,
+  privacy_show_last_seen INTEGER NOT NULL DEFAULT 1,
+  privacy_show_photo INTEGER NOT NULL DEFAULT 1,
+  last_seen_ms INTEGER NOT NULL DEFAULT 0,
+  daily_activity_seconds INTEGER NOT NULL DEFAULT 0,
+  daily_activity_date TEXT NOT NULL DEFAULT '',
   created_at_iso TEXT NOT NULL
 );
 
@@ -727,6 +735,79 @@ CREATE TABLE IF NOT EXISTS roasting_submissions (
 
 CREATE INDEX IF NOT EXISTS idx_roasting_uid_time ON roasting_submissions (uid, created_at_ms DESC);
 CREATE INDEX IF NOT EXISTS idx_roasting_uid_day ON roasting_submissions (uid, date_key);
+
+CREATE TABLE IF NOT EXISTS blocked_users (
+  blocker_uid TEXT NOT NULL,
+  blocked_uid TEXT NOT NULL,
+  blocked_name TEXT NOT NULL DEFAULT '',
+  created_at_iso TEXT NOT NULL,
+  PRIMARY KEY (blocker_uid, blocked_uid)
+);
+
+CREATE TABLE IF NOT EXISTS muted_chats (
+  uid TEXT NOT NULL,
+  peer_uid TEXT NOT NULL,
+  PRIMARY KEY (uid, peer_uid)
+);
+
+CREATE TABLE IF NOT EXISTS p2p_ads (
+  id TEXT PRIMARY KEY,
+  seller_uid TEXT NOT NULL,
+  org_name TEXT NOT NULL DEFAULT '',
+  org_logo_url TEXT,
+  rate_bdt REAL NOT NULL,
+  release_minutes INTEGER NOT NULL DEFAULT 15,
+  instructions TEXT NOT NULL DEFAULT '',
+  banks_json TEXT NOT NULL DEFAULT '[]',
+  active_days INTEGER NOT NULL DEFAULT 7,
+  placement_fee_bdt REAL NOT NULL DEFAULT 10.7,
+  active INTEGER NOT NULL DEFAULT 1,
+  completed_count INTEGER NOT NULL DEFAULT 0,
+  cancelled_count INTEGER NOT NULL DEFAULT 0,
+  created_at_ms INTEGER NOT NULL DEFAULT 0,
+  expires_at_ms INTEGER NOT NULL DEFAULT 0,
+  created_at_iso TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_p2p_ads_active_exp ON p2p_ads (active, expires_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS p2p_orders (
+  id TEXT PRIMARY KEY,
+  order_ref TEXT UNIQUE NOT NULL,
+  ad_id TEXT NOT NULL,
+  buyer_uid TEXT NOT NULL,
+  buyer_name TEXT NOT NULL DEFAULT '',
+  seller_uid TEXT NOT NULL,
+  seller_name TEXT NOT NULL DEFAULT '',
+  amount_fsd REAL NOT NULL,
+  credit_bdt REAL NOT NULL,
+  rate_bdt REAL NOT NULL,
+  payable_bdt REAL NOT NULL,
+  selected_bank TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  payment_marked_at_ms INTEGER NOT NULL DEFAULT 0,
+  not_received_count INTEGER NOT NULL DEFAULT 0,
+  release_at_iso TEXT,
+  created_at_iso TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_p2p_orders_buyer ON p2p_orders (buyer_uid, created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_p2p_orders_seller ON p2p_orders (seller_uid, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS p2p_order_messages (
+  id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL,
+  sender_uid TEXT NOT NULL,
+  sender_name TEXT NOT NULL DEFAULT '',
+  message_type TEXT NOT NULL DEFAULT 'TEXT',
+  content TEXT NOT NULL DEFAULT '',
+  voice_duration_sec INTEGER NOT NULL DEFAULT 0,
+  created_at_iso TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_p2p_order_msgs ON p2p_order_messages (order_id, created_at_ms ASC);
 
 -- Initial Seed Data
 INSERT OR IGNORE INTO app_settings (key, value_json) VALUES

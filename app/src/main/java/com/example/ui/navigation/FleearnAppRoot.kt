@@ -240,6 +240,29 @@ fun FleearnAppRoot(
         }
     }
 
+    // Track foreground usage toward 2-hour (7,200s) daily activity goal
+    LaunchedEffect(state.currentUser?.uid, lifecycleOwner) {
+        val user = state.currentUser ?: return@LaunchedEffect
+        if (user.role == UserRole.USER) {
+            while (true) {
+                delay(15_000L)
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    viewModel.recordForegroundActivityTick(15)
+                }
+            }
+        }
+    }
+
+    var showGlobalLoadingPopup by remember { mutableStateOf(false) }
+    LaunchedEffect(state.isLoading, state.isPreparingDeposit) {
+        if (state.isLoading && !state.isPreparingDeposit) {
+            delay(250L)
+            showGlobalLoadingPopup = true
+        } else {
+            showGlobalLoadingPopup = false
+        }
+    }
+
     LaunchedEffect(state.currentUser?.uid, showAddAccountLogin) {
         if (showAddAccountLogin && state.currentUser?.uid != null && state.currentUser?.uid != addAccountStartUid) {
             showAddAccountLogin = false
@@ -285,6 +308,8 @@ fun FleearnAppRoot(
                             enabled = !showExitConfirmDialog &&
                                 state.isInternetConnected &&
                                 state.activeNagorikCheckout == null &&
+                                state.activeP2pOrder == null &&
+                                activePublisherChat == null &&
                                 webPortalUrl == null &&
                                 !openNotificationsDialog &&
                                 !state.isPreparingDeposit &&
@@ -295,6 +320,7 @@ fun FleearnAppRoot(
                         }
                         val currentUser = state.currentUser
                         val pubChat = activePublisherChat
+                        val activeP2p = state.activeP2pOrder
                         when {
                             showAddAccountLogin && currentUser != null -> {
                                 LoginScreen(
@@ -389,11 +415,43 @@ fun FleearnAppRoot(
                                 }
                             }
 
+                            activeP2p != null && currentUser != null -> {
+                                P2pOrderChatScreen(
+                                    order = activeP2p,
+                                    messages = state.activeP2pMessages,
+                                    myUid = currentUser.uid,
+                                    isBusy = state.isP2pBusy,
+                                    onBack = viewModel::closeP2pOrderChat,
+                                    onRefresh = viewModel::refreshActiveP2pOrder,
+                                    onSendText = { txt -> viewModel.sendP2pOrderText(activeP2p.id, txt) },
+                                    onSendVoice = { file, dur -> viewModel.sendP2pOrderVoice(activeP2p.id, file, dur) },
+                                    onMarkPaid = { viewModel.markP2pOrderPaid(activeP2p.id) },
+                                    onMarkNotReceived = { viewModel.markP2pOrderNotReceived(activeP2p.id) },
+                                    onReleaseDollars = { viewModel.releaseP2pOrder(activeP2p.id) },
+                                    onCancelOrder = { viewModel.cancelP2pOrder(activeP2p.id) },
+                                    onNotice = { msg -> viewModel.showMessage(msg) }
+                                )
+                            }
+
                             pubChat != null -> {
+                                val peerUid = if (currentUser.uid == pubChat.first) pubChat.second else pubChat.first
+                                val threadSummary = state.publisherChats.firstOrNull { it.buyerUid == peerUid }
+                                val isMuted = threadSummary?.isMuted == true || (peerUid in state.preferences.mutedThreadUids)
+                                val isBlocked = state.blockedUsersRemote.any { it.uid == peerUid } ||
+                                    (state.activePeerLookup?.uid == peerUid && state.activePeerLookup?.isBlocked == true)
                                 PublisherResellChatScreen(
                                     title = pubChat.third,
                                     myUid = currentUser.uid,
                                     messages = state.activePublisherChatMessages,
+                                    peerPhotoUrl = threadSummary?.buyerPhotoUrl
+                                        ?: state.activePeerLookup?.takeIf { it.uid == peerUid }?.photoUrl,
+                                    isMuted = isMuted,
+                                    isBlocked = isBlocked,
+                                    onToggleMute = { viewModel.toggleMuteThread(peerUid) },
+                                    onToggleBlock = {
+                                        if (isBlocked) viewModel.unblockUser(peerUid)
+                                        else viewModel.blockUser(peerUid, pubChat.third)
+                                    },
                                     onBack = { activePublisherChat = null },
                                     onRefresh = { viewModel.loadPublisherChat(pubChat.first, pubChat.second) },
                                     onSendText = { text -> viewModel.sendPublisherChatText(pubChat.first, pubChat.second, "", text) },
@@ -539,19 +597,52 @@ fun FleearnAppRoot(
 
                             currentUser.role == UserRole.PUBLISHER -> {
                                 if (showPublisherDeposit) {
+                                    LaunchedEffect(Unit) {
+                                        viewModel.loadLocalPaymentBanks()
+                                        viewModel.loadMyAutoPayRequests()
+                                        viewModel.loadP2pAds()
+                                        viewModel.loadMyP2pOrders()
+                                    }
                                     Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
-                                        DepositScreen(
-                                            currentBalanceBdt = currentUser.balanceBdt,
-                                            isLoading = state.isLoading,
+                                        WinterlandsCheckoutScreen(
+                                            purposeLabel = "Publisher Wallet Deposit",
+                                            localFeeBdt = state.ratesConfig.localPaymentFlatFeeBdt,
+                                            banks = state.localPaymentBanks,
+                                            isSubmitting = state.isLoading || state.isAutoPayBusy,
                                             onBack = { showPublisherDeposit = false },
-                                            onViewHistory = { showPublisherDeposit = false },
-                                            onInitiateDeposit = { amt ->
+                                            onCopyFeedback = { viewModel.showMessage(it) },
+                                            onVerifyLocalPayment = { trxId, baseAmt, purpose ->
+                                                viewModel.verifyLocalPaymentDeposit(trxId, baseAmt, purpose)
                                                 showPublisherDeposit = false
-                                                viewModel.initiateNagorikDeposit(amt)
-                                            }
+                                            },
+                                            myPaymentRequests = state.myAutoPayRequests,
+                                            onRefreshPaymentRequests = viewModel::loadMyAutoPayRequests,
+                                            onSubmitAutoPayRequest = { method, baseAmt, senderMobile, trxId, purpose ->
+                                                viewModel.submitAutoPayPaymentRequest(method, baseAmt, senderMobile, trxId, purpose)
+                                            },
+                                            p2pAds = state.p2pAds,
+                                            myP2pOrders = state.myP2pOrders,
+                                            isP2pBusy = state.isP2pBusy,
+                                            onRefreshP2p = {
+                                                viewModel.loadP2pAds()
+                                                viewModel.loadMyP2pOrders()
+                                            },
+                                            onPlaceP2pOrder = viewModel::placeP2pOrder,
+                                            onOpenP2pOrder = viewModel::openP2pOrderChat
                                         )
                                     }
                                 } else {
+                                    val pubNotificationsClick: () -> Unit = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            publisherNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                        viewModel.loadNotices()
+                                        viewModel.loadNotifications()
+                                        viewModel.markNotificationsRead()
+                                        openNotificationsDialog = true
+                                    }
                                     PublisherPanelRoot(
                                         profile = currentUser,
                                         dashboard = state.publisherDashboard,
@@ -564,6 +655,17 @@ fun FleearnAppRoot(
                                         onRequestBiometricPin = viewModel::decryptCurrentUserBiometricPin,
                                         onShowError = { viewModel.showMessage(it) },
                                         publisherChats = state.publisherChats,
+                                        activePeerLookup = state.activePeerLookup,
+                                        onLookupPeerUid = viewModel::lookupPeerForDiscover,
+                                        onToggleMuteThread = viewModel::toggleMuteThread,
+                                        onBlockUid = viewModel::blockUser,
+                                        onUnblockUid = viewModel::unblockUser,
+                                        p2pSellerSummary = state.p2pSellerSummary,
+                                        isP2pBusy = state.isP2pBusy,
+                                        onLoadP2pSellerSummary = viewModel::loadP2pSellerSummary,
+                                        onCreateP2pAd = viewModel::createP2pAd,
+                                        onToggleP2pAd = viewModel::toggleP2pAd,
+                                        onOpenP2pOrderChat = viewModel::openP2pOrderChat,
                                         freelanceGigs = state.freelanceGigs,
                                         myFreelanceOrders = state.myFreelanceOrders,
                                         onLoadFreelanceHub = { q -> viewModel.loadFreelanceHub(q) },
@@ -571,17 +673,7 @@ fun FleearnAppRoot(
                                         onDeliverOrder = viewModel::deliverFreelanceOrder,
                                         onReceiveOrder = viewModel::receiveFreelanceOrder,
                                         onRefreshChats = viewModel::loadPublisherChats,
-                                        onNotificationsClick = {
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                            ) {
-                                                publisherNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                            }
-                                            viewModel.loadNotices()
-                                            viewModel.loadNotifications()
-                                            viewModel.markNotificationsRead()
-                                            openNotificationsDialog = true
-                                        },
+                                        onNotificationsClick = pubNotificationsClick,
                                         onDepositClick = { showPublisherDeposit = true },
                                         onCreateMicroJob = { t, d, c, thumbs, p, s, region, fields ->
                                             viewModel.createMicroJobWithUploads(t, d, c, thumbs, p, s, region, proofFields = fields)
@@ -599,7 +691,63 @@ fun FleearnAppRoot(
                                         onSubmitWithdraw = viewModel::submitWithdraw,
                                         onLoadNotices = viewModel::loadNotices,
                                         onOpenUrl = { url -> webPortalUrl = "Fleearn" to url },
-                                        onLogout = viewModel::logout
+                                        onLogout = viewModel::logout,
+                                        profileTabContent = {
+                                            UserSettingsScreen(
+                                                profile = currentUser,
+                                                preferences = state.preferences,
+                                                transactions = state.transactions,
+                                                isLoading = state.isLoading,
+                                                appliedPromoValidation = state.appliedPromoValidation,
+                                                onValidatePromo = viewModel::validatePromoCode,
+                                                onClearPromo = viewModel::clearPromoValidation,
+                                                onNotificationsClick = pubNotificationsClick,
+                                                onDepositClick = { showPublisherDeposit = true },
+                                                onUpdateProfile = viewModel::updateProfile,
+                                                onUpdatePin = viewModel::updatePin,
+                                                onToggleTotp = viewModel::toggleUserTotp,
+                                                onPurchasePlan = viewModel::purchasePlan,
+                                                onRenewPlan = viewModel::renewPlan,
+                                                onSubmitSupportOrReport = viewModel::submitSupportOrReport,
+                                                onSubmitFeedback = viewModel::submitFeedback,
+                                                onLoadTransactions = viewModel::loadTransactions,
+                                                onSetThemeDark = viewModel::setDarkTheme,
+                                                onSetLanguage = viewModel::setLanguage,
+                                                onSetCurrency = viewModel::setCurrency,
+                                                onSetPremiumCustomization = viewModel::setPremiumCustomization,
+                                                onSetCustomFont = viewModel::setCustomFont,
+                                                onOpenUrl = { t, u -> webPortalUrl = t to u },
+                                                onLogout = viewModel::logout,
+                                                onDeleteAccount = viewModel::deleteAccount,
+                                                unreadNotificationCount = state.unreadNotificationCount,
+                                                audioTracks = state.audioTracks,
+                                                savedAccounts = state.savedAccounts,
+                                                onSetBgmSettings = viewModel::setBgmSettings,
+                                                onSelectCallerTune = viewModel::selectCallerTune,
+                                                onSwitchAccount = viewModel::switchSavedAccount,
+                                                onRemoveSavedAccount = viewModel::removeSavedAccount,
+                                                onAddAnotherAccount = {
+                                                    addAccountStartUid = currentUser.uid
+                                                    showAddAccountLogin = true
+                                                },
+                                                onEnableBiometric = viewModel::enableBiometricForCurrentUser,
+                                                onDisableBiometric = viewModel::disableBiometricForCurrentUser,
+                                                onRequestBiometricPin = viewModel::decryptCurrentUserBiometricPin,
+                                                onShowError = { viewModel.showMessage(it) },
+                                                myKycStatus = state.myKycStatus,
+                                                myKycRequest = state.myKycRequest,
+                                                kycFeeBdt = state.ratesConfig.kycFeeBdt,
+                                                uniqueUidCheck = state.uniqueUidCheck,
+                                                onLoadMyKyc = viewModel::loadMyKyc,
+                                                onUploadKycPhoto = { uri, folder, cb -> viewModel.uploadWinterlandsMedia(uri, folder, false, cb) },
+                                                onSubmitKyc = viewModel::submitKyc,
+                                                onVerifyKycOtp = viewModel::verifyKycOtp,
+                                                onCheckUniqueUid = viewModel::checkUniqueUid,
+                                                onPurchaseUniqueUid = viewModel::purchaseUniqueUid,
+                                                onOpenInstantPay = { showPublisherDeposit = true },
+                                                instantAiSupportUrl = state.ratesConfig.instantAiSupportUrl
+                                            )
+                                        }
                                     )
                                 }
                             }
@@ -751,6 +899,46 @@ fun FleearnAppRoot(
 
                 if (state.isPreparingDeposit) {
                     FleearnDepositPreparingDialog()
+                }
+
+                if (showGlobalLoadingPopup && state.isLoading && !state.isPreparingDeposit) {
+                    AlertDialog(
+                        onDismissRequest = {},
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = FleearnMagentaBright,
+                                    modifier = Modifier.size(30.dp),
+                                    strokeWidth = 3.dp
+                                )
+                                Column {
+                                    Text(
+                                        text = "Loading...",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Syncing with server, please wait...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {},
+                        modifier = Modifier.testTag("global_server_loading_popup")
+                    )
+                }
+
+                state.p2pReleasedPopupOrder?.let { releasedOrder ->
+                    P2pReleasedPopupDialog(
+                        order = releasedOrder,
+                        onDismiss = viewModel::dismissP2pReleasedPopup
+                    )
                 }
 
                 if (showExitConfirmDialog) {
@@ -1372,6 +1560,8 @@ private fun UserPanelRoot(
             showDepositScreen -> {
                 LaunchedEffect(Unit) {
                     viewModel.loadMyAutoPayRequests()
+                    viewModel.loadP2pAds()
+                    viewModel.loadMyP2pOrders()
                 }
                 WinterlandsCheckoutScreen(
                     purposeLabel = "Wallet Deposit",
@@ -1388,7 +1578,16 @@ private fun UserPanelRoot(
                     onRefreshPaymentRequests = viewModel::loadMyAutoPayRequests,
                     onSubmitAutoPayRequest = { method, baseAmt, senderMobile, trxId, purpose ->
                         viewModel.submitAutoPayPaymentRequest(method, baseAmt, senderMobile, trxId, purpose)
-                    }
+                    },
+                    p2pAds = state.p2pAds,
+                    myP2pOrders = state.myP2pOrders,
+                    isP2pBusy = state.isP2pBusy,
+                    onRefreshP2p = {
+                        viewModel.loadP2pAds()
+                        viewModel.loadMyP2pOrders()
+                    },
+                    onPlaceP2pOrder = viewModel::placeP2pOrder,
+                    onOpenP2pOrder = viewModel::openP2pOrderChat
                 )
             }
 
@@ -1810,6 +2009,8 @@ private fun UserPanelRoot(
                         recentThreads = recentThreads,
                         callLogs = callLogs,
                         blockedUids = blockedUids,
+                        blockedUsersRemote = state.blockedUsersRemote,
+                        onLoadBlockedUsers = viewModel::loadBlockedUsersFromServer,
                         activePeerLookup = state.activePeerLookup,
                         discoverAdmins = state.discoverAdmins,
                         discoverGroups = state.discoverGroups,

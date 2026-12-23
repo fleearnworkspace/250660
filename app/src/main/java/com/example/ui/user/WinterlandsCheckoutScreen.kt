@@ -71,7 +71,13 @@ fun WinterlandsCheckoutScreen(
     onVerifyLocalPayment: (trxId: String, baseAmountBdt: Double, purpose: String) -> Unit,
     myPaymentRequests: List<com.example.core.payments.autopay.AutoPayRequestItem> = emptyList(),
     onRefreshPaymentRequests: () -> Unit = {},
-    onSubmitAutoPayRequest: ((method: String, baseAmountBdt: Double, senderMobile: String, trxId: String, purpose: String) -> Unit)? = null
+    onSubmitAutoPayRequest: ((method: String, baseAmountBdt: Double, senderMobile: String, trxId: String, purpose: String) -> Unit)? = null,
+    p2pAds: List<com.example.domain.model.P2pAdItem> = emptyList(),
+    myP2pOrders: List<com.example.domain.model.P2pOrderItem> = emptyList(),
+    isP2pBusy: Boolean = false,
+    onRefreshP2p: () -> Unit = {},
+    onPlaceP2pOrder: (adId: String, amountFsd: Double, selectedBank: String) -> Unit = { _, _, _ -> },
+    onOpenP2pOrder: (String) -> Unit = {}
 ) {
     val requiresAmountStep = presetAmountBdt == null || presetAmountBdt <= 0.0
     var checkoutStep by remember(presetAmountBdt) { mutableIntStateOf(if (requiresAmountStep) 0 else 1) } // 0=Enter Amount, 1=Summary & Payment
@@ -235,12 +241,26 @@ fun WinterlandsCheckoutScreen(
                     ) {
                         Text("Next", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
+                    OutlinedButton(
+                        onClick = {
+                            selectedTab = 2
+                            checkoutStep = 1
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("deposit_step1_p2p_btn")
+                    ) {
+                        Text("Buy via P2P Dollar Sellers", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
             return@Column
         }
 
         // Summary Card
+        if (selectedTab != 2) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -284,6 +304,7 @@ fun WinterlandsCheckoutScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+        }
 
         // 3 Tabs: Local Payment | International | P2P
         Row(
@@ -301,7 +322,7 @@ fun WinterlandsCheckoutScreen(
                     color = if (active) accent else Color.Transparent,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { selectedTab = idx }
                         .testTag("payment_tab_$idx")
@@ -745,34 +766,14 @@ fun WinterlandsCheckoutScreen(
             }
 
             else -> {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, ext.glassBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Schedule,
-                            contentDescription = "Upcoming",
-                            tint = accent,
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Text("Service upcoming", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Peer-to-peer escrow deposits are launching soon. Please use Local Payment for now.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
+                P2pMarketplaceTab(
+                    ads = p2pAds,
+                    myOrders = myP2pOrders,
+                    isBusy = isP2pBusy,
+                    onRefresh = onRefreshP2p,
+                    onPlaceOrder = onPlaceP2pOrder,
+                    onOpenOrderChat = onOpenP2pOrder
+                )
             }
         }
     }
